@@ -14,6 +14,104 @@
     margin-bottom: 10px;
 }
 
+.card-editor-heading {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.card-editor-heading h2 {
+    margin: 0;
+}
+
+.card-editor-flags {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.card-editor-flag {
+    appearance: none;
+    margin: 0;
+    padding: 2px 8px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--bg-tertiary);
+    color: var(--text-secondary);
+    font-family: inherit;
+    font-size: 10px;
+    line-height: 1.5;
+    white-space: nowrap;
+}
+
+.card-editor-tags {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+}
+
+.card-editor-tag {
+    border-color: rgba(107, 182, 255, 0.35);
+    background: rgba(0, 122, 204, 0.12);
+    color: var(--text-primary);
+}
+
+.card-editor-flag-button {
+    cursor: pointer;
+}
+
+.card-editor-flag-button:hover {
+    border-color: var(--accent);
+    color: var(--text-primary);
+}
+
+.card-editor-flag-button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+/* Token and lore chips keep their pink/green tints but borrow the muted
+   saturation and lightness of the blue summary accent (#355F82, HSL
+   207 42% 36%), so all chips read as one palette. */
+.card-editor-flag-token {
+    border-color: hsla(334, 42%, 56%, 0.55);
+    background: hsla(334, 42%, 36%, 0.22);
+    color: hsl(334, 42%, 82%);
+}
+
+.card-editor-flag-lore {
+    border-color: hsla(169, 42%, 56%, 0.55);
+    background: hsla(169, 42%, 36%, 0.22);
+    color: hsl(169, 42%, 82%);
+}
+
+.card-editor-flag-token:hover {
+    border-color: hsla(334, 42%, 62%, 0.85);
+    background: hsla(334, 42%, 36%, 0.32);
+    color: hsl(334, 42%, 86%);
+}
+
+.card-editor-flag-lore:hover {
+    border-color: hsla(169, 42%, 62%, 0.85);
+    background: hsla(169, 42%, 36%, 0.32);
+    color: hsl(169, 42%, 86%);
+}
+
+body.light-mode .card-editor-flag-token {
+    border-color: hsla(334, 42%, 60%, 0.7);
+    background: hsla(334, 42%, 90%, 0.75);
+    color: hsl(334, 42%, 32%);
+}
+
+body.light-mode .card-editor-flag-lore {
+    border-color: hsla(169, 42%, 60%, 0.7);
+    background: hsla(169, 42%, 90%, 0.75);
+    color: hsl(169, 42%, 32%);
+}
+
 .card-editor-badge {
     font-size: 11px;
     padding: 3px 8px;
@@ -34,6 +132,10 @@
 .card-editor-field {
     display: grid;
     gap: 6px;
+}
+
+.card-editor-field[hidden] {
+    display: none;
 }
 
 .card-editor-field label {
@@ -317,6 +419,50 @@
     background: var(--bg-tertiary);
 }
 
+.lorebook-book-settings {
+    padding: 8px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg-secondary);
+}
+
+.lorebook-book-settings > summary,
+.lorebook-entry-section > summary {
+    cursor: pointer;
+    font-size: 11px;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.2px;
+}
+
+.lorebook-book-settings[open] > summary,
+.lorebook-entry-section[open] > summary {
+    margin-bottom: 8px;
+}
+
+.lorebook-entry-section {
+    margin-top: 6px;
+    padding: 8px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg-secondary);
+}
+
+.lorebook-entry-advanced-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.lorebook-field-full {
+    grid-column: 1 / -1;
+}
+
+.lorebook-book-recursive {
+    align-self: end;
+    justify-self: start;
+}
+
 @media (max-width: 900px) {
     .lorebook-entry-advanced-grid {
         grid-template-columns: 1fr;
@@ -458,8 +604,315 @@
     color: var(--text-secondary);
 }
 
+.card-image-generation-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 6px;
+}
+
+.card-image-generation-meta .progress-status {
+    margin-top: 0;
+}
+
 .card-editor-advanced {
     margin-top: 16px;
+}
+
+.card-editor-model-view {
+    margin-top: 16px;
+}
+
+.text-intake-dialog {
+    width: min(760px, 94vw);
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.text-intake-hint {
+    margin: 0 0 10px;
+    color: var(--text-secondary);
+    font-size: 12px;
+}
+
+.text-intake-input {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 220px;
+    resize: vertical;
+}
+
+.text-intake-actions {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-top: 10px;
+}
+
+.text-intake-results {
+    margin-top: 12px;
+    display: grid;
+    gap: 10px;
+}
+
+.text-intake-proposals {
+    display: grid;
+    gap: 6px;
+    max-height: 360px;
+    overflow-y: auto;
+    padding-right: 2px;
+}
+
+.text-intake-proposal {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr);
+    gap: 8px;
+    align-items: start;
+    padding: 8px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg-secondary);
+    cursor: pointer;
+}
+
+.text-intake-proposal input {
+    margin-top: 3px;
+    accent-color: var(--accent);
+}
+
+.text-intake-proposal-content {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+}
+
+.text-intake-proposal-heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 12px;
+}
+
+.text-intake-badge {
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 9px;
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+}
+
+.text-intake-badge.is-high {
+    border-color: rgba(107, 182, 255, 0.5);
+    color: #9dd2ff;
+}
+
+.text-intake-source {
+    color: var(--text-secondary);
+    font-size: 10px;
+}
+
+.text-intake-preview {
+    color: var(--text-secondary);
+    font-size: 11px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.text-intake-leftover {
+    display: grid;
+    gap: 6px;
+    padding: 8px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg-tertiary);
+}
+
+.text-intake-leftover-toggle {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+}
+
+.text-intake-leftover-preview {
+    margin: 0;
+    max-height: 140px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: inherit;
+    font-size: 11px;
+    color: var(--text-secondary);
+}
+
+#cardModelViewDetails {
+    padding: 8px 12px;
+    border-radius: 4px;
+    background: var(--bg-tertiary);
+}
+
+#cardModelViewDetails > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    cursor: pointer;
+    color: var(--text-secondary);
+    font-size: 13px;
+}
+
+.card-editor-model-total {
+    color: var(--text-primary);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.card-editor-model-content {
+    display: grid;
+    gap: 10px;
+    margin-top: 10px;
+}
+
+.card-model-view-sections {
+    display: grid;
+    gap: 6px;
+}
+
+.card-model-view-summary {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg-secondary);
+    color: var(--text-secondary);
+    font-size: 10px;
+}
+
+.card-model-view-section {
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg-secondary);
+}
+
+.card-model-view-section > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    cursor: pointer;
+    font-size: 11px;
+    color: var(--text-secondary);
+}
+
+.card-model-view-section.is-empty {
+    opacity: 0.65;
+}
+
+.card-model-view-section pre {
+    margin: 8px 0 0;
+    max-height: 220px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: inherit;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--text-primary);
+}
+
+.card-model-view-tokens {
+    color: var(--text-secondary);
+    font-size: 10px;
+    white-space: nowrap;
+}
+
+.card-model-view-lorebook {
+    display: grid;
+    gap: 6px;
+    padding-top: 4px;
+    border-top: 1px solid var(--border);
+}
+
+.card-model-view-lorebook-heading {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.2px;
+}
+
+.card-model-view-lorebook-summary {
+    display: flex;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 10px;
+    color: var(--text-secondary);
+}
+
+.card-model-view-entry-list {
+    display: grid;
+    gap: 4px;
+}
+
+.card-model-view-entry {
+    padding: 5px 7px;
+    border-radius: 3px;
+    background: var(--bg-secondary);
+}
+
+.card-model-view-entry-main {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.card-model-view-entry-name {
+    flex: 1;
+    min-width: 120px;
+    font-size: 11px;
+    color: var(--text-primary);
+    word-break: break-word;
+}
+
+.card-model-view-entry-keys {
+    margin-top: 2px;
+    font-size: 10px;
+    color: var(--text-secondary);
+    word-break: break-word;
+}
+
+.card-model-view-badge {
+    padding: 1px 5px;
+    border-radius: 999px;
+    font-size: 9px;
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+
+.card-model-view-badge.is-constant {
+    border-color: rgba(107, 182, 255, 0.5);
+    color: #9dd2ff;
+}
+
+.card-model-view-badge.is-disabled {
+    opacity: 0.65;
+}
+
+.card-model-view-empty {
+    padding: 8px;
+    border: 1px dashed var(--border);
+    border-radius: 4px;
+    color: var(--text-secondary);
+    font-size: 11px;
 }
 
 .card-image-tools {
@@ -544,6 +997,47 @@
 .card-editor-advanced-content {
     display: grid;
     gap: 12px;
+}
+
+.card-advanced-group {
+    display: grid;
+    gap: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+}
+
+.card-advanced-group[hidden] {
+    display: none;
+}
+
+.card-greeting-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.card-greeting-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: start;
+}
+
+.card-greeting-row textarea {
+    min-height: 70px;
+    max-height: 160px;
+}
+
+.card-greeting-remove {
+    align-self: start;
+}
+
+.card-greeting-empty {
+    padding: 8px 10px;
+    border: 1px dashed var(--border);
+    border-radius: 4px;
+    color: var(--text-secondary);
+    font-size: 11px;
 }
 
 .card-editor-llm-settings-placeholder {

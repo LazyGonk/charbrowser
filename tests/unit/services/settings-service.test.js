@@ -74,6 +74,79 @@ describe('settings-service', () => {
         expect(svc.getAppDataPathCached()).toBe('C:/app/data.json');
     });
 
+    it('ships scene-first prompts with psychological and voice guidance', async () => {
+        const svc = await import('../../../src/services/settings-service.js');
+
+        expect(svc.DEFAULT_SETTINGS.llmSystemPrompt).toContain('competing needs');
+        expect(svc.DEFAULT_SETTINGS.llmSystemPrompt).toContain('behavior under pressure');
+
+        expect(svc.DEFAULT_SETTINGS.promptTemplateDescription).toContain('hint at inner state');
+        expect(svc.DEFAULT_SETTINGS.promptTemplateDescription).toContain('chronological resume');
+
+        expect(svc.DEFAULT_SETTINGS.promptTemplateFirstMes).toContain('opening of a scene');
+        expect(svc.DEFAULT_SETTINGS.promptTemplateFirstMes).toContain('not a greeting');
+        expect(svc.DEFAULT_SETTINGS.promptTemplateFirstMes).toContain('social tension');
+        expect(svc.DEFAULT_SETTINGS.promptTemplateFirstMes).toContain('spoken line');
+        expect(svc.DEFAULT_SETTINGS.promptTemplateFirstMes).toContain('Do not explain the backstory');
+        expect(svc.DEFAULT_SETTINGS.promptTemplateFirstMes).toContain('hook');
+    });
+
+    it('upgrades unmodified legacy prompt defaults', async () => {
+        tauriMocks.getAppSettings.mockResolvedValue({
+            llmSystemPrompt: 'You write concise, high-quality character card content.',
+            promptTemplateDescription: `Generate a detailed character description for a roleplaying character.
+
+{{#if name}}Character name: {{name}}{{/if}}
+{{#if scenario}}Scenario: {{scenario}}{{/if}}
+{{#if tags}}Tags: {{tags}}{{/if}}
+{{#if first_mes}}First message: {{first_mes}}{{/if}}
+{{#if creator_notes}}Creator notes: {{creator_notes}}{{/if}}
+
+{{#if description}}Current description to improve upon: {{description}}{{/if}}
+{{#if userInput}}Original user input: {{userInput}}{{/if}}
+
+Generate a vivid, detailed description of this character's appearance, personality, and background. Reference the character as "{{char}}" and the user as "{{user}}".`,
+            promptTemplateTags: `Generate tags for a character card. Tags should be comma-separated keywords.
+
+{{#if name}}Character name: {{name}}{{/if}}
+{{#if description}}Description: {{description}}{{/if}}
+{{#if scenario}}Scenario: {{scenario}}{{/if}}
+{{#if first_mes}}First message: {{first_mes}}{{/if}}
+{{#if creator_notes}}Creator notes: {{creator_notes}}{{/if}}
+
+{{#if tags}}Current tags to improve upon: {{tags}}{{/if}}
+{{#if userInput}}Original user input: {{userInput}}{{/if}}
+
+Generate 3-6 relevant tags. Output ONLY the tags, comma-separated, no explanation.`,
+        });
+        tauriMocks.getAppDataPath.mockResolvedValue('');
+
+        const svc = await import('../../../src/services/settings-service.js');
+        await svc.initializeSettings();
+        const loaded = svc.loadSettings();
+
+        expect(loaded.llmSystemPrompt).toBe(svc.DEFAULT_SETTINGS.llmSystemPrompt);
+        expect(loaded.promptTemplateDescription).toBe(svc.DEFAULT_SETTINGS.promptTemplateDescription);
+        expect(loaded.promptTemplateTags).toBe(svc.DEFAULT_SETTINGS.promptTemplateTags);
+    });
+
+    it('keeps customised prompt templates', async () => {
+        tauriMocks.getAppSettings.mockResolvedValue({
+            llmSystemPrompt: 'My custom system prompt.',
+            promptTemplateDescription: 'My custom description prompt.',
+            promptTemplateTags: 'My custom tags prompt.',
+        });
+        tauriMocks.getAppDataPath.mockResolvedValue('');
+
+        const svc = await import('../../../src/services/settings-service.js');
+        await svc.initializeSettings();
+        const loaded = svc.loadSettings();
+
+        expect(loaded.llmSystemPrompt).toBe('My custom system prompt.');
+        expect(loaded.promptTemplateDescription).toBe('My custom description prompt.');
+        expect(loaded.promptTemplateTags).toBe('My custom tags prompt.');
+    });
+
     it('falls back to defaults when initialization backend calls fail', async () => {
         tauriMocks.getAppSettings.mockRejectedValue(new Error('settings unavailable'));
         tauriMocks.getAppDataPath.mockRejectedValue(new Error('path unavailable'));

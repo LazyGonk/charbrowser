@@ -17,7 +17,11 @@
         --accent-soft: rgba(0, 122, 204, 0.16);
     --border: #3e3e42;
     --sidebar-width: 300px;
-    --metadata-height: 300px;
+    /* Resolves to 300px in the default 800px-tall window. Above that, the
+       lower editor grows faster than the preview so larger/maximized windows
+       give the card editor more usable space. Manual splitter drags override
+       this value. */
+    --metadata-height: clamp(300px, calc(65vh - 220px), 80vh);
 }
 
 body.light-mode {

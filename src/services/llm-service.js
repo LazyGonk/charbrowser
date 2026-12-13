@@ -188,6 +188,31 @@ function normalizeRoleplayPlaceholders(targetField, text, formData) {
 }
 
 /**
+ * Field-specific quality guidance used when no editable template is present.
+ * @type {Record<string, string>}
+ */
+const FIELD_QUALITY_RULES = {
+    description: `Write a specific, playable description.
+- Include appearance, clothing, and one or two distinctive details that hint at inner state.
+- Reveal personality through voice, posture, and mannerisms, especially under pressure.
+- Include the motive or tension that shapes the character's actions.
+- Keep background only where it explains the present; avoid a chronological resume.
+- Prefer concrete behavior and implication over adjective lists.
+- Avoid generic filler, repeated facts, and meta commentary.`,
+    first_mes: `Write the opening of a scene, not a greeting.
+- Start in the moment with a concrete place, time, sound, or physical detail that sets mood and stakes.
+- Establish the character's voice and immediate social tension through action, subtext, and at least one spoken line.
+- Acknowledge the user's presence without narrating their thoughts, feelings, or decisions.
+- End with a hook that invites a response.
+- Do not explain the backstory or summarize the relationship.
+- Avoid generic openers such as "Hello", "Greetings", or "How may I help".`,
+    scenario: `Describe the immediate situation.
+- Establish place, time, atmosphere, and what is happening now.
+- Name the tension, choice, or unanswered question that makes the scene playable.
+- Include only the context needed to begin; avoid a biography dump.`,
+};
+
+/**
  * Builds one user prompt either from editable template or prefix/context fallback.
  * @param {{
  *   targetField: string,
@@ -239,6 +264,11 @@ function buildUserPrompt(options) {
 
     if (Object.keys(context).length > 0) {
         parts.push(`Known field context:\n${JSON.stringify(context, null, 2)}`);
+    }
+
+    const qualityRules = FIELD_QUALITY_RULES[options.targetField];
+    if (qualityRules) {
+        parts.push(qualityRules);
     }
 
     if (Array.isArray(options.previousResponses) && options.previousResponses.length > 0) {

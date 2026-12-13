@@ -1,6 +1,6 @@
 {
   "productName": "CharBrowser",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "identifier": "charbrowser",
   "build": {
     "beforeDevCommand": "npm run dev",

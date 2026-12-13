@@ -212,6 +212,105 @@ pub async fn comfyui_get_history(
         .map_err(|e| format!("Parse failed: {}", e))
 }
 
+/// Cancels an in-flight ComfyUI or RunPod generation.
+///
+/// Local ComfyUI exposes a global interrupt plus a queue delete for the
+/// specific prompt id. RunPod cancels the named job through its endpoint.
+#[tauri::command]
+pub async fn comfyui_cancel_prompt(
+    endpoint: String,
+    prompt_id: String,
+    api_type: Option<String>,
+    api_key: Option<String>,
+    endpoint_id: Option<String>,
+) -> Result<String, String> {
+    let mode = normalize_comfy_api_type(api_type);
+    let client = reqwest::Client::new();
+    let base = if mode == "runpod" {
+        runpod_base_url(&endpoint_id.unwrap_or_default())?
+    } else {
+        endpoint.trim_end_matches('/').to_string()
+    };
+
+    if base.is_empty() {
+        return Err("ComfyUI endpoint is empty".to_string());
+    }
+
+    if mode == "runpod" {
+        let key = api_key.unwrap_or_default();
+        if key.trim().is_empty() {
+            return Err("RunPod API key is required".to_string());
+        }
+        if prompt_id.trim().is_empty() {
+            return Err("RunPod job id is empty".to_string());
+        }
+
+        let url = format!("{}/cancel/{}", base, prompt_id);
+        let response = client
+            .post(&url)
+            .header("Authorization", format!("Bearer {}", key))
+            .send()
+            .await
+            .map_err(|e| format!("Cancel request failed: {}", e))?;
+
+        if !response.status().is_success() {
+            let status = response.status();
+            let text = response.text().await.unwrap_or_default();
+            return Err(format!("RunPod cancel failed ({}): {}", status, text));
+        }
+
+        return Ok("RunPod job cancelled".to_string());
+    }
+
+    let mut actions = Vec::new();
+
+    match client
+        .post(format!("{}/interrupt", base))
+        .header("Content-Type", "application/json")
+        .body("{}")
+        .send()
+        .await
+    {
+        Ok(response) if response.status().is_success() => {
+            actions.push("interrupted current prompt".to_string());
+        }
+        Ok(response) => {
+            actions.push(format!("interrupt returned {}", response.status()));
+        }
+        Err(error) => {
+            actions.push(format!("interrupt failed: {}", error));
+        }
+    }
+
+    if !prompt_id.trim().is_empty() {
+        match client
+            .post(format!("{}/queue", base))
+            .json(&serde_json::json!({ "delete": [prompt_id] }))
+            .send()
+            .await
+        {
+            Ok(response) if response.status().is_success() => {
+                actions.push("removed queued job".to_string());
+            }
+            Ok(response) => {
+                actions.push(format!("queue delete returned {}", response.status()));
+            }
+            Err(error) => {
+                actions.push(format!("queue delete failed: {}", error));
+            }
+        }
+    }
+
+    let accepted = actions
+        .iter()
+        .any(|action| action == "interrupted current prompt" || action == "removed queued job");
+    if !accepted {
+        return Err(format!("ComfyUI cancel was not accepted: {}", actions.join(", ")));
+    }
+
+    Ok(format!("ComfyUI: {}", actions.join(", ")))
+}
+
 /// Downloads one ComfyUI output image and returns it as a data URL.
 #[tauri::command]
 pub async fn comfyui_download_image(

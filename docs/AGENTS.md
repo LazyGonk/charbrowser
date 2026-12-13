@@ -69,7 +69,7 @@ ComfyUI Service (src/services/comfyui-service.js) - Workflow execution
 | Backend | `src-tauri/src/metadata/types.rs` | Struct definitions for metadata serialization |
 | Backend | `src-tauri/src/metadata/embedded.rs` | Embedded JSON detection, editing, PNG card creation |
 | Backend | `src-tauri/src/metadata/image.rs` | Image metadata, PNG chunks, EXIF, thumbnails |
-| Backend | `src-tauri/src/metadata/audio.rs` | MP3/FLAC/OGG/WAV metadata extraction |
+| Backend | `src-tauri/src/metadata/audio.rs` | MP3/M4A/FLAC/OGG/WAV metadata extraction |
 | Backend | `src-tauri/src/metadata/video.rs` | MP4/MOV/AVI/MKV metadata extraction |
 | Backend | `src-tauri/src/metadata/fits.rs` | FITS astronomical image format support |
 
@@ -98,6 +98,7 @@ Ask for approval before fetching or searching web resources (webfetch, websearch
 npm run tauri dev
 
 # Verify changes (run before submitting PRs)
+npm run test:run
 npm run build
 cd src-tauri && cargo check
 

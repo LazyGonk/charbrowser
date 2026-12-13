@@ -16,15 +16,19 @@
 | MP3 | ✅ ID3 TXXX frames | ✅ | ✅ Partial | ✅+Cover |
 | FLAC | ✅ Vorbis comments | ✅ | ✅ Partial | ✅+Cover |
 | OGG | ⚠️ Limited (Vorbis) | ❌ | ⚠️ Deferred | ✅+Cover |
-| M4A/WAV | ❌ Not implemented | ❌ | ❌ | ✅ |
+| M4A/WAV | ⚠️ Partial (format/duration) | ❌ | ❌ | ✅ |
 | MP4/MOV | ✅ User data atoms | ✅ | ❌ | ✅ |
-| AVI/MKV | ❌ Not implemented | ❌ | ❌ | ✅ |
+| AVI/MKV | ❌ Not implemented | ⚠️ Same-length only | ❌ | ✅ |
 | **JSON** | ✅ Card fields (character card schema) | ✅ Import to card editor | ❌ | ✅ Pretty-print |
 
 ---
 
 ## What's New
 
+- **Expanded card editor** - V2/V3 advanced fields, lossless saves, and first-class character-book editing
+- **Draft intake** - Paste Markdown, labelled text, or XML-like drafts and review fields before applying
+- **Model view** - Estimated card/context token counts, tag chips, lorebook presence, and a read-only context preview
+- **Cancellable image generation** - Stop in-flight ComfyUI and RunPod jobs
 - **Bulk edit** - Select multiple files via checkbox and update/remove metadata for all of them
 - **JSON file support** - Browse `.json` files in the folder view; card-schema JSON opens Card Editor with all fields populated; non-card JSON shows formatted preview; `.json` can also be opened via drag-drop or file picker
 - **LLM-assisted field generation** - Per-field AI generation with regenerate/revert,
@@ -37,7 +41,7 @@
 - **Settings dirty state tracking** - Unsaved changes confirmation bar on close
 - **Inline card confirmation UX** - Card editor confirmations now use in-page bars with auto-scroll and a one-time flash cue
 - **Copy All Metadata** - Button to copy all text fields to clipboard
-- **JSON tree view** - Collapsible, inline editing (replaces dual-pane)
+- **JSON tree view** - Collapsible, inline scalar editing; structural add/remove/rename planned for v0.3.0
 - **FITS format support** - Astronomy FITS header keyword extraction with debayering (Bayer pattern demosaicing for color previews from sensor data)
 - **TIFF format support** - TIFF metadata extraction with EXIF + TIFF tag support
 - **Card Editor MVP** - Create new PNG character cards, edit embedded card JSON, and resize/crop imported card art from Metadata View
@@ -59,9 +63,9 @@
 | OpenRouter.ai | `https://openrouter.ai/api/v1` | ✅ API Key | ✅ Tested |
 | Custom | User-defined | Optional | ✅ Tested |
 | OpenAI | `https://api.openai.com/v1` | ✅ API Key | ⚠️ Untested |
-| Groq | `https://api.groq.com/openai/v1` | ✅ API Key | ⚠️ Untested |
-| DeepSeek | `https://api.deepseek.com/v1` | ✅ API Key | ⚠️ Untested |
-| NanoGPT | `https://nano-gpt.com/api/v1` | ✅ API Key | ⚠️ Untested |
+| Groq | `https://api.groq.com/openai/v1` | ✅ API Key | ⚠️ Partial |
+| DeepSeek | `https://api.deepseek.com/v1` | ✅ API Key | ⚠️ Partial |
+| NanoGPT | `https://nano-gpt.com/api/v1` | ✅ API Key | ⚠️ Partial |
 
 ### Image Generation
 
@@ -76,7 +80,7 @@
 
 | Issue | Priority | Status |
 |-------|----------|--------|
-| OGG cover art for corrupted files | P0 | Won't Fix |
+| OGG cover art for corrupted files | P0 | Won't Fix (well-formed files supported) |
 
 ## Feature Roadmap
 
@@ -97,8 +101,8 @@
 
 | Feature | Priority | Status |
 |---------|----------|--------|
-| Image tag editing (EXIF/TIFF headers) | P2 | In Progress |
-| Audio tag editing (ID3/Vorbis comments) | P2 | In Progress |
+| Image tag editing (EXIF/TIFF headers) | P2 | Partial: FITS available; EXIF/TIFF deferred |
+| Audio tag editing (ID3/Vorbis comments) | P2 | Partial: MP3/FLAC available; OGG deferred |
 | WebP custom text field support | P3 | Research needed |
 | Cloud Storage Support (read-only) | P4 | Proposed |
 

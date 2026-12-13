@@ -111,7 +111,14 @@
                     <div class="metadata-panel">
                         <div id="cardEditorSection" class="card-editor-section" style="display: none;">
                             <div class="card-editor-header-row">
-                                <h2>Card Editor</h2>
+                                <div class="card-editor-heading">
+                                    <h2>Card Editor</h2>
+                                    <div id="cardSummaryFlags" class="card-editor-flags" aria-label="Card summary">
+                                        <button id="cardTokenFlag" class="card-editor-flag card-editor-flag-button card-editor-flag-token" type="button" title="Open Model View">~0 tok</button>
+                                        <div id="cardTagsFlag" class="card-editor-tags" aria-label="Card tags"></div>
+                                        <button id="cardLorebookFlag" class="card-editor-flag card-editor-flag-button card-editor-flag-lore" type="button" title="Open Character Books">No lorebook</button>
+                                    </div>
+                                </div>
                                 <span id="cardEditorModeBadge" class="card-editor-badge">Edit</span>
                             </div>
                             <div class="card-editor-grid">
@@ -150,7 +157,7 @@
                                         <button id="cardRevertFirstMesBtn" class="btn btn-secondary btn-small card-revert-btn" title="Revert generated value" style="display:none;">↩</button>
                                     </div>
                                 </div>
-                                <div class="card-editor-field card-editor-field-full">
+                                <div id="cardCreatorNotesField" class="card-editor-field card-editor-field-full">
                                     <label for="cardCreatorNotesInput">Creator Notes</label>
                                     <div class="card-editor-field-row">
                                         <textarea id="cardCreatorNotesInput" class="json-editor card-editor-textarea" placeholder="Notes for the card"></textarea>
@@ -168,7 +175,7 @@
                                         <button id="cardRevertScenarioBtn" class="btn btn-secondary btn-small card-revert-btn" title="Revert generated value" style="display:none;">↩</button>
                                     </div>
                                 </div>
-                                <div class="card-editor-field card-editor-field-full">
+                                <div id="cardTagsField" class="card-editor-field card-editor-field-full">
                                     <label for="cardTagsInput">Tags (comma-separated)</label>
                                     <div class="card-editor-field-row">
                                         <input id="cardTagsInput" class="embedded-json-text-filter" type="text" placeholder="fantasy, helper, teacher" />
@@ -191,6 +198,31 @@
                                 <summary class="lorebook-summary">Character Books <span id="lorebookCount" class="lorebook-count">(0 entries)</span></summary>
                                 <div class="lorebook-content">
                                     <p id="lorebookSchemaHint" class="card-editor-field-hint">Character Book entries are saved for schema v2/v3 cards.</p>
+                                    <details class="lorebook-book-settings">
+                                        <summary>Book Settings</summary>
+                                        <div class="lorebook-entry-advanced-grid">
+                                            <div class="lorebook-field">
+                                                <label for="lorebookNameInput">Book Name</label>
+                                                <input id="lorebookNameInput" class="embedded-json-text-filter" type="text" placeholder="Optional book name" />
+                                            </div>
+                                            <div class="lorebook-field">
+                                                <label for="lorebookScanDepthInput">Scan Depth</label>
+                                                <input id="lorebookScanDepthInput" class="embedded-json-text-filter" type="number" min="0" step="1" placeholder="Inherit" />
+                                            </div>
+                                            <div class="lorebook-field">
+                                                <label for="lorebookTokenBudgetInput">Token Budget</label>
+                                                <input id="lorebookTokenBudgetInput" class="embedded-json-text-filter" type="number" min="0" step="1" placeholder="Optional" />
+                                            </div>
+                                            <label class="meta-field-bool lorebook-book-recursive">
+                                                <input id="lorebookRecursiveScanningInput" type="checkbox" />
+                                                <span>Recursive Scanning</span>
+                                            </label>
+                                            <div class="lorebook-field lorebook-field-full">
+                                                <label for="lorebookDescriptionInput">Book Description</label>
+                                                <textarea id="lorebookDescriptionInput" class="json-editor" rows="3" placeholder="Optional description"></textarea>
+                                            </div>
+                                        </div>
+                                    </details>
                                     <div id="lorebookEntries" class="lorebook-entries-list"></div>
                                     <div class="lorebook-actions">
                                         <button id="lorebookAddEntryBtn" class="btn btn-secondary btn-small" type="button">+ Add Entry</button>
@@ -203,16 +235,72 @@
 
                             <div class="card-editor-advanced">
                                 <details id="cardEditorAdvancedDetails">
-                                    <summary>Advanced Fields (coming soon)</summary>
+                                    <summary>Advanced Fields</summary>
                                     <div class="card-editor-advanced-content">
+                                        <p class="card-editor-field-hint">V1 stores Personality and Example Messages at the card root. The remaining fields apply to V2/V3.</p>
                                         <div class="card-editor-field card-editor-field-full">
-                                            <label>Personality</label>
-                                            <input type="text" class="embedded-json-text-filter" placeholder="Personality traits..." disabled />
+                                            <label for="cardPersonalityInput">Personality</label>
+                                            <textarea id="cardPersonalityInput" class="json-editor card-editor-textarea" placeholder="Core traits, temperament, and behavioral tendencies"></textarea>
+                                        </div>
+                                        <div class="card-editor-field card-editor-field-full">
+                                            <label for="cardMesExampleInput">Example Messages</label>
+                                            <textarea id="cardMesExampleInput" class="json-editor card-editor-textarea" placeholder="{{user}}: Hello&#10;{{char}}: Welcome."></textarea>
+                                            <p class="card-editor-field-hint">Sample exchanges that show the character's voice. Use {{char}} and {{user}} placeholders.</p>
+                                        </div>
+                                        <div id="cardAdvancedV2Fields" class="card-advanced-group">
+                                            <div class="card-editor-field card-editor-field-full">
+                                                <label for="cardSystemPromptInput">System Prompt</label>
+                                                <textarea id="cardSystemPromptInput" class="json-editor card-editor-textarea" placeholder="Instructions that override the user's system prompt for this character"></textarea>
+                                            </div>
+                                            <div class="card-editor-field card-editor-field-full">
+                                                <label for="cardPostHistoryInput">Post-History Instructions</label>
+                                                <textarea id="cardPostHistoryInput" class="json-editor card-editor-textarea" placeholder="Instructions injected after the chat history"></textarea>
+                                            </div>
+                                            <div class="card-editor-field card-editor-field-full">
+                                                <label>Alternate Greetings</label>
+                                                <div id="cardAlternateGreetings" class="card-greeting-list"></div>
+                                                <button id="cardAddAlternateGreetingBtn" class="btn btn-secondary btn-small" type="button">+ Add Greeting</button>
+                                            </div>
+                                            <div class="card-editor-field">
+                                                <label for="cardCreatorInput">Creator</label>
+                                                <input id="cardCreatorInput" class="embedded-json-text-filter" type="text" placeholder="Author name" />
+                                            </div>
+                                            <div class="card-editor-field">
+                                                <label for="cardCharacterVersionInput">Character Version</label>
+                                                <input id="cardCharacterVersionInput" class="embedded-json-text-filter" type="text" placeholder="1.0" />
+                                            </div>
+                                        </div>
+                                        <div id="cardAdvancedV3Fields" class="card-advanced-group" hidden>
+                                            <div class="card-editor-field card-editor-field-full">
+                                                <label>Group-Only Greetings</label>
+                                                <div id="cardGroupOnlyGreetings" class="card-greeting-list"></div>
+                                                <button id="cardAddGroupOnlyGreetingBtn" class="btn btn-secondary btn-small" type="button">+ Add Group Greeting</button>
+                                                <p class="card-editor-field-hint">Greetings used when the card is added to a group chat. V3 only.</p>
+                                            </div>
+                                            <div class="card-editor-field">
+                                                <label for="cardCreationDateInput">Creation Date (Unix)</label>
+                                                <input id="cardCreationDateInput" class="embedded-json-text-filter" type="text" inputmode="numeric" placeholder="Optional timestamp" />
+                                            </div>
+                                            <div class="card-editor-field">
+                                                <label for="cardModificationDateInput">Modification Date (Unix)</label>
+                                                <input id="cardModificationDateInput" class="embedded-json-text-filter" type="text" inputmode="numeric" placeholder="Optional timestamp" />
+                                            </div>
                                         </div>
                                         <div class="card-editor-llm-settings-placeholder">
                                             <span>LLM settings required for AI generation</span>
                                             <button id="cardOpenLlmSettingsBtn" class="btn btn-secondary btn-small" disabled>⚙️ LLM Settings</button>
                                         </div>
+                                    </div>
+                                </details>
+                            </div>
+
+                            <div class="card-editor-model-view">
+                                <details id="cardModelViewDetails">
+                                    <summary>Model View <span id="cardModelViewTotal" class="card-editor-model-total">~0 tok</span></summary>
+                                    <div class="card-editor-model-content">
+                                        <p class="card-editor-field-hint">Approximate context assembled from the card fields and always-active lorebook entries. Token counts are estimates, not model-specific counts.</p>
+                                        <div id="cardModelViewSections" class="card-model-view-sections"></div>
+                                        <div id="cardModelViewLorebook" class="card-model-view-lorebook"></div>
                                     </div>
                                 </details>
                             </div>
@@ -249,7 +337,10 @@
                                 <div class="progress-bar">
                                     <div class="progress-bar-fill"></div>
                                 </div>
-                                <span id="cardImageGenerationStatus" class="progress-status">Initializing...</span>
+                                <div class="card-image-generation-meta">
+                                    <span id="cardImageGenerationStatus" class="progress-status">Initializing...</span>
+                                    <button id="cardCancelImageBtn" class="btn btn-secondary btn-small" type="button">Cancel</button>
+                                </div>
                             </div>
 
                             <div id="cardCloseConfirm" class="card-close-confirm" style="display:none;">
@@ -265,6 +356,7 @@
                             <div class="card-editor-actions">
                                 <button id="cardGenerateAllBtn" class="btn btn-secondary btn-small" disabled title="Generate all empty fields with AI">✨ Generate All</button>
                                 <button id="cardGenerateImageBtn" class="btn btn-secondary btn-small" disabled title="Generate image with ComfyUI (requires ComfyUI settings)">🎨 Generate Image</button>
+                                <button id="cardPasteTextBtn" class="btn btn-secondary btn-small" title="Paste a character draft and review detected fields">📝 Paste Text</button>
                                 <button id="cardImportJsonBtn" class="btn btn-secondary btn-small">📋 Import JSON</button>
                                 <button id="cardExportJsonBtn" class="btn btn-secondary btn-small">🧾 Export JSON</button>
                                 <button id="cardSaveBtn" class="btn btn-small">💾 Save Card</button>
@@ -342,6 +434,36 @@
                 <button id="assistantSendBtn" class="btn" type="button">Send</button>
             </div>
         </section>
+    </div>
+
+    <div id="textIntakeModal" class="json-diff-modal" style="display: none;" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="textIntakeTitle">
+        <div class="json-diff-dialog text-intake-dialog">
+            <h3 id="textIntakeTitle">Paste Character Draft</h3>
+            <p class="text-intake-hint">Paste Markdown, labelled text, or XML-like sections. Nothing is applied until you review and tick the detected fields.</p>
+            <textarea id="textIntakeInput" class="json-editor text-intake-input" rows="10" placeholder="Name: Mara&#10;## Description&#10;...&#10;## First Message&#10;..."></textarea>
+            <div class="text-intake-actions">
+                <button id="textIntakeAnalyzeBtn" class="btn" type="button">Analyze</button>
+                <button id="textIntakeCloseBtn" class="btn btn-secondary" type="button">Close</button>
+            </div>
+            <div id="textIntakeStatus" class="folder-filter-status" role="status" aria-live="polite"></div>
+            <div id="textIntakeResults" class="text-intake-results" style="display: none;">
+                <div id="textIntakeProposals" class="text-intake-proposals"></div>
+                <div class="text-intake-leftover">
+                    <label class="text-intake-leftover-toggle">
+                        <input id="textIntakeIncludeLeftover" type="checkbox" />
+                        <span>Keep unmatched text</span>
+                    </label>
+                    <select id="textIntakeLeftoverTarget" class="embedded-json-select">
+                        <option value="creatorNotes">Append to Creator Notes</option>
+                        <option value="lorebook">Create a Character Book entry</option>
+                    </select>
+                    <pre id="textIntakeLeftoverPreview" class="text-intake-leftover-preview"></pre>
+                </div>
+                <div class="json-diff-actions">
+                    <button id="textIntakeApplyBtn" class="btn" type="button">Apply selected</button>
+                </div>
+            </div>
+        </div>
     </div>
 
     <div id="bulkEditModal" class="json-diff-modal" style="display: none;" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="bulkEditTitle">
@@ -579,7 +701,7 @@
                         <div class="settings-group">
                             <h4>About</h4>
                             <div class="settings-about-item"><span>App:</span> <strong>CharBrowser</strong></div>
-                            <div class="settings-about-item"><span>Version:</span> <strong>0.2.0</strong></div>
+                            <div class="settings-about-item"><span>Version:</span> <strong>0.2.4</strong></div>
                             <div class="settings-about-item"><span>Build:</span> <strong>Desktop / Tauri</strong></div>
                             <div class="settings-about-item"><span>Copyright:</span> <strong>© 2026 LazyGonk</strong></div>
                             <div class="settings-about-item"><span>License:</span> <strong>MIT</strong></div>

@@ -1,5 +1,39 @@
 import { getAppDataPath, getAppSettings, saveAppSettings } from './tauri-api.js';
 
+const LEGACY_DEFAULT_PROMPT_TEMPLATE_FIRST_MES = `Generate a first message (opening greeting) for a roleplaying character.
+
+{{#if name}}Character name: {{name}}{{/if}}
+{{#if description}}Description: {{description}}{{/if}}
+{{#if scenario}}Scenario: {{scenario}}{{/if}}
+{{#if tags}}Tags: {{tags}}{{/if}}
+{{#if creator_notes}}Creator notes: {{creator_notes}}{{/if}}
+
+{{#if first_mes}}Current first message to improve upon: {{first_mes}}{{/if}}
+{{#if userInput}}Original user input: {{userInput}}{{/if}}
+
+Write about 10 sentences describing how {{char}} meets {{user}} and greets {{user}}.
+Do not use real names for either party. Always use the literal placeholders "{{char}}" and "{{user}}".`;
+
+const PREVIOUS_DEFAULT_PROMPT_TEMPLATE_FIRST_MES = `Generate a first message (opening scene) for a roleplaying character.
+
+{{#if name}}Character name: {{name}}{{/if}}
+{{#if description}}Description: {{description}}{{/if}}
+{{#if scenario}}Scenario: {{scenario}}{{/if}}
+{{#if tags}}Tags: {{tags}}{{/if}}
+{{#if creator_notes}}Creator notes: {{creator_notes}}{{/if}}
+
+{{#if first_mes}}Current first message to improve upon: {{first_mes}}{{/if}}
+{{#if userInput}}Original user input: {{userInput}}{{/if}}
+
+Write the opening of a scene, not a greeting.
+- Start in the moment with a concrete place, time, sound, or physical detail.
+- Show {{char}} doing something and include at least one spoken line from {{char}}.
+- Acknowledge {{user}}'s presence without narrating {{user}}'s thoughts, feelings, or decisions.
+- End with a hook that invites a response: a question, an interruption, a demand, or a reveal.
+- Avoid "Hello", "Greetings", "How may I help", and similar generic openers.
+- Use the literal placeholders "{{char}}" and "{{user}}" instead of real names.
+- Return only the opening message, without notes or explanation.`;
+
 const LEGACY_DEFAULT_PROMPT_TEMPLATE_NAME = `Generate a suitable character name for a roleplaying character.
 
 {{#if description}}Description: {{description}}{{/if}}
@@ -12,6 +46,86 @@ const LEGACY_DEFAULT_PROMPT_TEMPLATE_NAME = `Generate a suitable character name 
 {{#if userInput}}Original user input: {{userInput}}{{/if}}
 
 Output ONLY the name, no explanation.`;
+
+const LEGACY_DEFAULT_SYSTEM_PROMPT = 'You write concise, high-quality character card content.';
+
+const LEGACY_DEFAULT_PROMPT_TEMPLATE_DESCRIPTION = `Generate a detailed character description for a roleplaying character.
+
+{{#if name}}Character name: {{name}}{{/if}}
+{{#if scenario}}Scenario: {{scenario}}{{/if}}
+{{#if tags}}Tags: {{tags}}{{/if}}
+{{#if first_mes}}First message: {{first_mes}}{{/if}}
+{{#if creator_notes}}Creator notes: {{creator_notes}}{{/if}}
+
+{{#if description}}Current description to improve upon: {{description}}{{/if}}
+{{#if userInput}}Original user input: {{userInput}}{{/if}}
+
+Generate a vivid, detailed description of this character's appearance, personality, and background. Reference the character as "{{char}}" and the user as "{{user}}".`;
+
+const LEGACY_DEFAULT_PROMPT_TEMPLATE_CREATOR_NOTES = `Generate creator notes for a character card.
+
+{{#if name}}Name: {{name}}{{/if}}
+{{#if description}}Description: {{description}}{{/if}}
+{{#if scenario}}Scenario: {{scenario}}{{/if}}
+{{#if tags}}Tags: {{tags}}{{/if}}
+{{#if first_mes}}First message: {{first_mes}}{{/if}}
+
+{{#if creator_notes}}Current notes to improve upon: {{creator_notes}}{{/if}}
+{{#if userInput}}Original user input: {{userInput}}{{/if}}
+
+Generate concise creator notes that capture character behavior and usage context.`;
+
+const LEGACY_DEFAULT_PROMPT_TEMPLATE_SCENARIO = `Generate a scenario/context for a roleplaying character.
+
+{{#if name}}Character name: {{name}}{{/if}}
+{{#if description}}Description: {{description}}{{/if}}
+{{#if first_mes}}First message: {{first_mes}}{{/if}}
+{{#if tags}}Tags: {{tags}}{{/if}}
+{{#if creator_notes}}Creator notes: {{creator_notes}}{{/if}}
+
+{{#if scenario}}Current scenario to improve upon: {{scenario}}{{/if}}
+{{#if userInput}}Original user input: {{userInput}}{{/if}}
+
+Write a scenario setting that establishes where and how {{user}} and {{char}} meet/interact.
+Do not use real names for either party. Always use the literal placeholders "{{char}}" and "{{user}}".`;
+
+const LEGACY_DEFAULT_PROMPT_TEMPLATE_TAGS = `Generate tags for a character card. Tags should be comma-separated keywords.
+
+{{#if name}}Character name: {{name}}{{/if}}
+{{#if description}}Description: {{description}}{{/if}}
+{{#if scenario}}Scenario: {{scenario}}{{/if}}
+{{#if first_mes}}First message: {{first_mes}}{{/if}}
+{{#if creator_notes}}Creator notes: {{creator_notes}}{{/if}}
+
+{{#if tags}}Current tags to improve upon: {{tags}}{{/if}}
+{{#if userInput}}Original user input: {{userInput}}{{/if}}
+
+Generate 3-6 relevant tags. Output ONLY the tags, comma-separated, no explanation.`;
+
+const LEGACY_DEFAULT_PROMPT_TEMPLATE_GENERATE_ALL = `Generate all missing character card fields.
+
+Current filled fields:
+{{#if name}}name: {{name}}{{/if}}
+{{#if description}}description: {{description}}{{/if}}
+{{#if first_mes}}first_mes: {{first_mes}}{{/if}}
+{{#if creator_notes}}creator_notes: {{creator_notes}}{{/if}}
+{{#if scenario}}scenario: {{scenario}}{{/if}}
+{{#if tags}}tags: {{tags}}{{/if}}
+
+Fill in the remaining empty fields with creative, consistent content. Reference character as "{{char}}" and user as "{{user}}" where appropriate.`;
+
+/**
+ * Old default prompt templates that should be replaced by the current
+ * defaults for users who never customised them.
+ * @type {Record<string, string[]>}
+ */
+const LEGACY_DEFAULT_PROMPT_TEMPLATES = {
+    promptTemplateDescription: [LEGACY_DEFAULT_PROMPT_TEMPLATE_DESCRIPTION],
+    promptTemplateCreatorNotes: [LEGACY_DEFAULT_PROMPT_TEMPLATE_CREATOR_NOTES],
+    promptTemplateScenario: [LEGACY_DEFAULT_PROMPT_TEMPLATE_SCENARIO],
+    promptTemplateTags: [LEGACY_DEFAULT_PROMPT_TEMPLATE_TAGS],
+    promptTemplateGenerateAll: [LEGACY_DEFAULT_PROMPT_TEMPLATE_GENERATE_ALL],
+};
 
 /**
  * Default frontend settings used when no persisted settings exist.
@@ -34,8 +148,8 @@ export const DEFAULT_SETTINGS = {
     llmModel: '',
     llmTemperature: 0.7,
     llmMaxTokens: 1024,
-    llmSystemPrompt: 'You write concise, high-quality character card content.',
-    promptTemplateName: `Generate a suitable NEW character name for a roleplaying character.
+    llmSystemPrompt: 'You write polished, card-ready roleplay content with concrete detail, consistent character voice, and no meta commentary. Treat characters as people with competing needs: show behavior under pressure and implication through action rather than adjective lists. Follow the requested field contract exactly.',
+    promptTemplateName: `Generate a distinctive new name for a roleplaying character.
 
 {{#if description}}Description: {{description}}{{/if}}
 {{#if scenario}}Scenario: {{scenario}}{{/if}}
@@ -46,11 +160,11 @@ export const DEFAULT_SETTINGS = {
 {{#if name}}Current name to improve upon: {{name}}{{/if}}
 {{#if userInput}}Original user input: {{userInput}}{{/if}}
 
-If the description, first message, or input already mention a character name, do NOT repeat it and do NOT output "{{char}}".
-Invent a fresh character name instead.
+Create a memorable, pronounceable name that fits the character's setting and tone.
+If the context already contains a name, do not repeat it. Do not output titles, descriptions, or placeholders.
 
 Output ONLY the name, no explanation.`,
-    promptTemplateDescription: `Generate a detailed character description for a roleplaying character.
+    promptTemplateDescription: `Generate a playable description for a roleplaying character.
 
 {{#if name}}Character name: {{name}}{{/if}}
 {{#if scenario}}Scenario: {{scenario}}{{/if}}
@@ -61,8 +175,15 @@ Output ONLY the name, no explanation.`,
 {{#if description}}Current description to improve upon: {{description}}{{/if}}
 {{#if userInput}}Original user input: {{userInput}}{{/if}}
 
-Generate a vivid, detailed description of this character's appearance, personality, and background. Reference the character as "{{char}}" and the user as "{{user}}".`,
-    promptTemplateFirstMes: `Generate a first message (opening greeting) for a roleplaying character.
+Write a specific description of {{char}}.
+- Appearance, clothing, and one or two distinctive details that hint at inner state.
+- Voice, posture, and mannerisms that show how {{char}} handles pressure.
+- Motivation or tension that shapes how {{char}} acts.
+- Background only as it explains the present; no chronological resume.
+
+Prefer concrete behavior and implication over adjective lists. Use {{char}} for the character and {{user}} for the user. Avoid generic filler, repeated facts, and meta commentary.
+Return only the description.`,
+    promptTemplateFirstMes: `Generate a first message (opening scene) for a roleplaying character.
 
 {{#if name}}Character name: {{name}}{{/if}}
 {{#if description}}Description: {{description}}{{/if}}
@@ -73,9 +194,16 @@ Generate a vivid, detailed description of this character's appearance, personali
 {{#if first_mes}}Current first message to improve upon: {{first_mes}}{{/if}}
 {{#if userInput}}Original user input: {{userInput}}{{/if}}
 
-Write about 10 sentences describing how {{char}} meets {{user}} and greets {{user}}.
-Do not use real names for either party. Always use the literal placeholders "{{char}}" and "{{user}}".`,
-    promptTemplateCreatorNotes: `Generate creator notes for a character card.
+Write the opening of a scene, not a greeting.
+- Start in the moment with a concrete place, time, sound, or physical detail that sets mood and stakes.
+- Establish {{char}}'s voice and the immediate social tension through action, subtext, and at least one spoken line.
+- Acknowledge {{user}}'s presence without narrating {{user}}'s thoughts, feelings, or decisions.
+- End with a hook that invites a response: a question, an interruption, a demand, or a reveal.
+- Do not explain the backstory or summarize the relationship; let the scene imply it.
+- Avoid "Hello", "Greetings", "How may I help", and similar generic openers.
+- Use the literal placeholders "{{char}}" and "{{user}}" instead of real names.
+- Return only the opening message, without notes or explanation.`,
+    promptTemplateCreatorNotes: `Generate concise creator notes for a character card.
 
 {{#if name}}Name: {{name}}{{/if}}
 {{#if description}}Description: {{description}}{{/if}}
@@ -86,8 +214,14 @@ Do not use real names for either party. Always use the literal placeholders "{{c
 {{#if creator_notes}}Current notes to improve upon: {{creator_notes}}{{/if}}
 {{#if userInput}}Original user input: {{userInput}}{{/if}}
 
-Generate concise creator notes that capture character behavior and usage context.`,
-    promptTemplateScenario: `Generate a scenario/context for a roleplaying character.
+Write short notes for someone using this card:
+- intended tone and play style
+- how to get the best results from {{char}}
+- useful boundaries or content notes
+- anything important that is not already obvious from the description
+
+Do not restate the description or first message. Return only the notes.`,
+    promptTemplateScenario: `Generate the immediate scenario for a roleplaying character.
 
 {{#if name}}Character name: {{name}}{{/if}}
 {{#if description}}Description: {{description}}{{/if}}
@@ -98,9 +232,13 @@ Generate concise creator notes that capture character behavior and usage context
 {{#if scenario}}Current scenario to improve upon: {{scenario}}{{/if}}
 {{#if userInput}}Original user input: {{userInput}}{{/if}}
 
-Write a scenario setting that establishes where and how {{user}} and {{char}} meet/interact.
-Do not use real names for either party. Always use the literal placeholders "{{char}}" and "{{user}}".`,
-    promptTemplateTags: `Generate tags for a character card. Tags should be comma-separated keywords.
+Describe the situation {{char}} and {{user}} are in.
+- Place, time, atmosphere, and what is happening now.
+- The tension, choice, or unanswered question that makes the scene playable.
+- Only the context needed to begin; avoid biography dumps and long backstory.
+
+Use the literal placeholders "{{char}}" and "{{user}}" instead of real names. Return only the scenario.`,
+    promptTemplateTags: `Generate tags for a character card.
 
 {{#if name}}Character name: {{name}}{{/if}}
 {{#if description}}Description: {{description}}{{/if}}
@@ -111,7 +249,12 @@ Do not use real names for either party. Always use the literal placeholders "{{c
 {{#if tags}}Current tags to improve upon: {{tags}}{{/if}}
 {{#if userInput}}Original user input: {{userInput}}{{/if}}
 
-Generate 3-6 relevant tags. Output ONLY the tags, comma-separated, no explanation.`,
+Generate 4-8 concise tags.
+- Use lowercase, 1-3 words per tag, with no duplicates.
+- Cover genre, role, tone, setting, and notable traits.
+- Avoid generic tags such as "character", "roleplay", or "ai".
+
+Output ONLY the tags, comma-separated, no explanation.`,
     promptTemplateVisualDesc: `Extract ONLY visual and scene-relevant details for image generation.
 
 Inputs:
@@ -143,7 +286,12 @@ Current filled fields:
 {{#if scenario}}scenario: {{scenario}}{{/if}}
 {{#if tags}}tags: {{tags}}{{/if}}
 
-Fill in the remaining empty fields with creative, consistent content. Reference character as "{{char}}" and user as "{{user}}" where appropriate.`,
+Fill only the remaining empty fields with creative, consistent content.
+- Keep every field consistent with the filled fields.
+- Do not repeat the same phrasing across fields.
+- The first message should open a scene, not greet the user.
+- Use {{char}} for the character and {{user}} for the user.
+Return only the requested field value.`,
     promptTemplateCharacterBookGenerate: `Generate 3 to 5 character-book entries for this character.
 
 Character context:
@@ -277,6 +425,22 @@ function mergeSettings(raw) {
 
     if (raw?.promptTemplateName === LEGACY_DEFAULT_PROMPT_TEMPLATE_NAME) {
         merged.promptTemplateName = DEFAULT_SETTINGS.promptTemplateName;
+    }
+
+    if (raw?.promptTemplateFirstMes === LEGACY_DEFAULT_PROMPT_TEMPLATE_FIRST_MES
+        || raw?.promptTemplateFirstMes === PREVIOUS_DEFAULT_PROMPT_TEMPLATE_FIRST_MES) {
+        merged.promptTemplateFirstMes = DEFAULT_SETTINGS.promptTemplateFirstMes;
+    }
+
+    for (const [key, legacyValues] of Object.entries(LEGACY_DEFAULT_PROMPT_TEMPLATES)) {
+        const rawValue = raw && typeof raw === 'object' ? raw[key] : undefined;
+        if (legacyValues.includes(rawValue)) {
+            merged[key] = DEFAULT_SETTINGS[key];
+        }
+    }
+
+    if (raw?.llmSystemPrompt === LEGACY_DEFAULT_SYSTEM_PROMPT) {
+        merged.llmSystemPrompt = DEFAULT_SETTINGS.llmSystemPrompt;
     }
 
     if (!merged.llmApiType) {

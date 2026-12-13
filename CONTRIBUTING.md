@@ -36,6 +36,7 @@ npm run licenses:generate
 Before opening a PR, run:
 
 ```bash
+npm run test:run
 npm run build
 cd src-tauri
 cargo check
@@ -69,6 +70,7 @@ Do not open public issues for vulnerabilities. See `SECURITY.md`.
 1. Build and verify:
 
 ```bash
+npm run test:run
 npm run build
 cd src-tauri && cargo check
 ```
@@ -83,5 +85,5 @@ npm run licenses:generate
 
 - GitHub Actions builds releases for **Windows**, **macOS**, **Linux**
 - Windows: portable exe only (no installer)
-- Trigger: push version tag (e.g., `v0.2.3`) or run Release workflow manually
+- Trigger: push version tag (e.g., `v0.3.0`) or run Release workflow manually
 - Releases created as drafts for review

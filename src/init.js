@@ -22,11 +22,14 @@ import { loadTextEntries } from './ui/text-entries.js';
 import {
     confirmCardEditorExit,
     discardUnsavedCardChanges,
+    hideCardEditor,
     initCardEditor,
     findCardPayload,
     handleCreateModeJsonPathDrop,
     importJsonText,
     isCardLike,
+    openTextIntakeFromFile,
+    openTextIntakeFromText,
     populateFromCard,
     setCreateImageFromDataUrl,
     setCreateImageFromFile,
@@ -261,6 +264,11 @@ export async function loadFileMetadata(filePath, { autoSelected = false } = {}) 
         state.selectedFile = filePath;
         const ext = getExtension(filePath);
 
+        // The previous file's card editor must not stay visible while the new
+        // file loads (or if loading fails). It is shown again below if the new
+        // selection is a PNG card.
+        hideCardEditor();
+
         if (!autoSelected && await maybeOpenJsonAsCardEditor(filePath, requestToken)) {
             return;
         }
@@ -293,19 +301,22 @@ export async function loadFileMetadata(filePath, { autoSelected = false } = {}) 
             duration: metadata.duration,
         });
 
-        // Handle lyrics for audio files
+        // Always refresh the file-driven panels first. Skipping this for audio
+        // files with lyrics used to leave the previous PNG card editor visible
+        // with stale fields.
+        await loadEmbeddedBase64Json(filePath, ext);
+        syncCardEditorFromSelection({
+            filePath,
+            ext,
+            entries: state.embeddedJsonEntries,
+        });
+        await loadTextEntries(filePath, ext);
+
+        // Lyrics take precedence over narrative text extracted from embedded JSON.
         const formatSpecific = metadata?.format_specific;
         const lyrics = formatSpecific?.lyrics;
         if (lyrics && typeof lyrics === 'string' && lyrics.trim().length > 0) {
             updateCharacterTextPanel(lyrics.trim(), null, 'Lyrics');
-        } else {
-            await loadEmbeddedBase64Json(filePath, ext);
-            syncCardEditorFromSelection({
-                filePath,
-                ext,
-                entries: state.embeddedJsonEntries,
-            });
-                await loadTextEntries(filePath, ext);
         }
 
         // Update file list highlight after successful load
@@ -673,6 +684,27 @@ export async function initApp() {
 
     initDragDrop(loadFileMetadata, {
         onDirectoryDropped: openDirectoryPath,
+        onCardEditorTextDrop: async (file, sourcePath) => {
+            if (!dom.cardEditorSection || dom.cardEditorSection.style.display === 'none') {
+                return false;
+            }
+
+            if (sourcePath) {
+                return await openTextIntakeFromFile(sourcePath);
+            }
+
+            if (file && typeof file.text === 'function') {
+                try {
+                    openTextIntakeFromText(await file.text());
+                    return true;
+                } catch {
+                    setStatus('Draft Intake failed to read the dropped file.');
+                    return false;
+                }
+            }
+
+            return false;
+        },
         onCardEditorImageDrop: async (file, sourcePath) => {
             if (sourcePath && getExtension(sourcePath) === 'json') {
                 await handleCreateModeJsonPathDrop(sourcePath);

@@ -15,14 +15,27 @@ import {
     upsertPngCharacterCard,
 } from '../services/tauri-api.js';
 import { generateFieldWithOpenAiCompatible } from '../services/llm-service.js';
-import { executeComfyWorkflow } from '../services/comfyui-service.js';
+import { cancelComfyJob, executeComfyWorkflow } from '../services/comfyui-service.js';
 import { loadSettings, resolveLlmProvider } from '../services/settings-service.js';
+import { buildCardPayloadFromForm } from '../services/card-schema-service.js';
+import { buildCardContext } from '../services/card-context-service.js';
+import { formatExactTokenCount, formatTokenCount } from '../services/token-estimator.js';
+import {
+    LOREBOOK_ENTRY_SECTIONS,
+    LOREBOOK_FIELD_DEFS,
+    isKnownLorebookMetaKey,
+    parseCommaList,
+    parseOptionalNumber,
+    readLorebookField,
+    writeLorebookField,
+} from '../services/lorebook-service.js';
 import { IMAGE_PORTRAIT_PRESETS } from '../constants.js';
 import { getFileName } from '../utils/file-utils.js';
 import { escapeHtml } from '../utils/string-utils.js';
 import { selectFileInList, updateNewCardEntryVisibility } from './folder-view.js';
 import { resetPreviewStage, setPreviewFileInfo, showPreviewImageDataUrl } from './preview.js';
 import { setAdditionalInfoVisibility, setFileInfoVisibility } from './metadata-panel.js';
+import { initTextIntakeModal, openTextIntakeModal } from './text-intake-modal.js';
 
 // Temporary debug tracing is disabled by default.
 const debugLog = () => {};
@@ -53,12 +66,19 @@ let selectedPortraitPreset = {
 let activeGenerationField = '';
 let isGeneratingImage = false;
 let generatedImageDataUrl = '';
+let activeImageAbortController = null;
+let activeImageJob = null;
 let llmIterationSessionId = 'card-editor-session';
 let createSessionCounter = 0;
 let pendingCardConfirmResolver = null;
 let pendingCardConfirmOptions = null;
 let lorebookEntries = [];
 let lorebookNextId = 1;
+/** Original parsed card payload, retained so saves update instead of rebuilding. */
+let loadedCardPayload = null;
+let alternateGreetings = [];
+let groupOnlyGreetings = [];
+let cardSummaryTimer = null;
 
 /** @typedef {'name'|'description'|'first_mes'|'creator_notes'|'scenario'|'tags'|'visual_desc'} CardGenerationField */
 /** @typedef {{id: number, name: string, keys: string, content: string, meta: Record<string, any>}} LorebookEntry */
@@ -343,11 +363,27 @@ function setGenerationActionVisibility(field, visible) {
 }
 
 /**
- * Enables or disables all AI generation buttons based on active LLM settings.
+ * Returns whether a generated field exists in the selected card schema.
+ * @param {CardGenerationField} field
+ * @param {string} schemaVersion
+ * @returns {boolean}
+ */
+function isGenerationFieldSupportedForSchema(field, schemaVersion) {
+    if (schemaVersion === '1.0' && (field === 'creator_notes' || field === 'tags')) {
+        return false;
+    }
+
+    return true;
+}
+
+/**
+ * Enables or disables all AI generation buttons based on active LLM settings
+ * and the selected card schema.
  */
 function updateGenerationButtonAvailability() {
     const settings = loadSettings();
     const isConfigured = Boolean(settings.llmEndpoint && settings.llmModel);
+    const schemaVersion = dom.cardSchemaVersion?.value || '2.0';
 
     for (const [field, config] of Object.entries(GENERATION_FIELD_CONFIG)) {
         const button = config.button();
@@ -355,19 +391,24 @@ function updateGenerationButtonAvailability() {
             continue;
         }
 
-        button.disabled = !isConfigured || Boolean(activeGenerationField);
-        button.title = isConfigured
-            ? 'Generate with AI'
-            : 'Configure LLM endpoint and model in Settings first';
+        const isSupported = isGenerationFieldSupportedForSchema(/** @type {CardGenerationField} */ (field), schemaVersion);
+        button.disabled = !isConfigured || Boolean(activeGenerationField) || !isSupported;
+        button.title = !isSupported
+            ? 'This field is not part of the selected card schema'
+            : (isConfigured ? 'Generate with AI' : 'Configure LLM endpoint and model in Settings first');
 
         const regenerateButton = config.regenerateButton?.();
         if (regenerateButton) {
-            regenerateButton.disabled = !isConfigured || Boolean(activeGenerationField) || !generationHistory[/** @type {CardGenerationField} */ (field)].hasGenerated;
+            regenerateButton.disabled = !isConfigured
+                || Boolean(activeGenerationField)
+                || !isSupported
+                || !generationHistory[/** @type {CardGenerationField} */ (field)].hasGenerated;
         }
 
         const revertButton = config.revertButton?.();
         if (revertButton) {
-            revertButton.disabled = !generationHistory[/** @type {CardGenerationField} */ (field)].hasGenerated;
+            revertButton.disabled = !isSupported
+                || !generationHistory[/** @type {CardGenerationField} */ (field)].hasGenerated;
         }
     }
 
@@ -400,6 +441,199 @@ function normalizeLorebookKeys(value) {
         .map((item) => item.trim())
         .filter((item) => item.length > 0)
         .join(', ');
+}
+
+/**
+ * Converts a loaded greeting array into editable message strings.
+ * Object-shaped greetings (used by some card tools) are reduced to their
+ * message text; malformed entries are ignored.
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+function normalizeGreetingList(value) {
+    if (!Array.isArray(value)) {
+        return [];
+    }
+
+    return value
+        .map((item) => {
+            if (typeof item === 'string') {
+                return item;
+            }
+            if (item && typeof item === 'object' && typeof item.message === 'string') {
+                return item.message;
+            }
+            return '';
+        })
+        .filter((item) => item.trim().length > 0);
+}
+
+/**
+ * Renders one editable greeting list with per-row remove controls.
+ * @param {HTMLElement | null} container
+ * @param {string[]} greetings
+ * @param {string} label
+ */
+function renderGreetingList(container, greetings, label) {
+    if (!container) {
+        return;
+    }
+
+    container.innerHTML = '';
+
+    if (greetings.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'card-greeting-empty';
+        empty.textContent = `No ${label.toLowerCase()} yet.`;
+        container.appendChild(empty);
+        return;
+    }
+
+    greetings.forEach((value, index) => {
+        const row = document.createElement('div');
+        row.className = 'card-greeting-row';
+
+        const textarea = document.createElement('textarea');
+        textarea.className = 'json-editor card-editor-textarea';
+        textarea.value = value;
+        textarea.placeholder = `${label} ${index + 1}`;
+        textarea.addEventListener('input', () => {
+            greetings[index] = textarea.value;
+            if (!isPopulating) {
+                isFormDirty = true;
+                setStatus('');
+                scheduleCardSummaryUpdate();
+            }
+        });
+
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'btn btn-secondary btn-small card-greeting-remove';
+        remove.textContent = '✕';
+        remove.title = `Remove ${label.toLowerCase()} ${index + 1}`;
+        remove.addEventListener('click', () => {
+            greetings.splice(index, 1);
+            renderGreetingList(container, greetings, label);
+            isFormDirty = true;
+            setStatus('');
+            scheduleCardSummaryUpdate();
+        });
+
+        row.append(textarea, remove);
+        container.appendChild(row);
+    });
+}
+
+/**
+ * Renders both greeting editors from current editor state.
+ */
+function renderGreetingLists() {
+    renderGreetingList(dom.cardAlternateGreetings, alternateGreetings, 'Alternate greeting');
+    renderGreetingList(dom.cardGroupOnlyGreetings, groupOnlyGreetings, 'Group greeting');
+}
+
+/**
+ * Appends one empty greeting row and focuses its editor.
+ * @param {'alternate'|'group'} kind
+ */
+function addGreeting(kind) {
+    const greetings = kind === 'group' ? groupOnlyGreetings : alternateGreetings;
+    const container = kind === 'group' ? dom.cardGroupOnlyGreetings : dom.cardAlternateGreetings;
+    const label = kind === 'group' ? 'Group greeting' : 'Alternate greeting';
+
+    greetings.push('');
+    renderGreetingList(container, greetings, label);
+    isFormDirty = true;
+    setStatus('');
+    scheduleCardSummaryUpdate();
+
+    const last = container?.querySelector('.card-greeting-row:last-child textarea');
+    if (last instanceof HTMLTextAreaElement) {
+        last.focus();
+    }
+}
+
+/**
+ * Shows or hides advanced schema groups and disables hidden controls.
+ * @param {HTMLElement | null} wrapper
+ * @param {boolean} visible
+ */
+function setAdvancedGroupVisibility(wrapper, visible) {
+    if (!wrapper) {
+        return;
+    }
+
+    wrapper.hidden = !visible;
+    const controls = wrapper.querySelectorAll('input, textarea, button');
+    for (const control of controls) {
+        if (control instanceof HTMLInputElement
+            || control instanceof HTMLTextAreaElement
+            || control instanceof HTMLButtonElement) {
+            control.disabled = !visible;
+        }
+    }
+}
+
+/**
+ * Applies V1/V2/V3 visibility rules to advanced fields.
+ */
+function syncAdvancedSchemaState() {
+    const schemaVersion = dom.cardSchemaVersion?.value || '2.0';
+    const isV1 = schemaVersion === '1.0';
+    const isV3 = schemaVersion === '3.0';
+
+    setAdvancedGroupVisibility(dom.cardAdvancedV2Fields, !isV1);
+    setAdvancedGroupVisibility(dom.cardAdvancedV3Fields, isV3);
+
+    if (dom.cardCreatorNotesField) {
+        dom.cardCreatorNotesField.hidden = isV1;
+    }
+    if (dom.cardTagsField) {
+        dom.cardTagsField.hidden = isV1;
+    }
+    if (dom.cardCreatorNotesInput) {
+        dom.cardCreatorNotesInput.disabled = isV1;
+    }
+    if (dom.cardTagsInput) {
+        dom.cardTagsInput.disabled = isV1;
+    }
+
+    updateGenerationButtonAvailability();
+}
+
+/**
+ * Reads an optional numeric timestamp from an input.
+ * Returns undefined for non-numeric input so the loaded value is preserved.
+ * @param {HTMLInputElement | null | undefined} input
+ * @returns {number | null | undefined}
+ */
+function readOptionalTimestamp(input) {
+    const raw = String(input?.value || '').trim();
+    if (!raw) {
+        return null;
+    }
+
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : undefined;
+}
+
+/**
+ * Writes a loaded timestamp into an input.
+ * @param {HTMLInputElement | null | undefined} input
+ * @param {unknown} value
+ */
+function writeOptionalTimestamp(input, value) {
+    if (!input) {
+        return;
+    }
+
+    if ((typeof value === 'number' && Number.isFinite(value))
+        || (typeof value === 'string' && value.trim().length > 0)) {
+        input.value = String(value);
+        return;
+    }
+
+    input.value = '';
 }
 
 /**
@@ -446,7 +680,7 @@ function toLorebookEntry(entry, fallbackId) {
     }
 
     const name = String(entry.comment || entry.name || entry.memo || '').trim();
-    const keys = normalizeLorebookKeys(entry.keys || entry.key || entry.keysecondary || entry.secondary_keys || '');
+    const keys = normalizeLorebookKeys(entry.keys || entry.key || '');
     const content = String(entry.content || entry.text || '').trim();
 
     const meta = {};
@@ -556,6 +790,100 @@ function syncLorebookSchemaState() {
 }
 
 /**
+ * Renders one first-class character-book entry control.
+ * @param {string} fieldKey
+ * @param {Record<string, any>} meta
+ * @param {number} entryId
+ * @returns {string}
+ */
+function renderLorebookFieldControl(fieldKey, meta, entryId) {
+    const definition = LOREBOOK_FIELD_DEFS[fieldKey];
+    if (!definition) {
+        return '';
+    }
+
+    const value = readLorebookField(meta, fieldKey);
+    const attrs = `data-lorebook-field="${escapeHtml(fieldKey)}" data-lorebook-type="${definition.type}"`;
+    const hint = definition.hint
+        ? `<p class="card-editor-field-hint">${escapeHtml(definition.hint)}</p>`
+        : '';
+
+    if (definition.type === 'boolean') {
+        const checked = value === true ? ' checked' : '';
+        return `<div class="lorebook-field">
+            <label class="meta-field-bool">
+                <input type="checkbox" ${attrs}${checked} />
+                <span>${escapeHtml(definition.label)}</span>
+            </label>
+            ${hint}
+        </div>`;
+    }
+
+    let control = '';
+    if (definition.type === 'tristate') {
+        control = `<select class="embedded-json-select" ${attrs}>
+            <option value="">Inherit</option>
+            <option value="true"${value === true ? ' selected' : ''}>Yes</option>
+            <option value="false"${value === false ? ' selected' : ''}>No</option>
+        </select>`;
+    } else if (definition.type === 'select') {
+        const current = value === null || value === undefined ? '' : String(value);
+        const emptyOption = definition.allowEmpty
+            ? '<option value="">Inherit</option>'
+            : '';
+        const options = (definition.options || []).map((option) => (
+            `<option value="${escapeHtml(option.value)}"${current === option.value ? ' selected' : ''}>${escapeHtml(option.label)}</option>`
+        )).join('');
+        control = `<select class="embedded-json-select" ${attrs}>${emptyOption}${options}</select>`;
+    } else if (definition.type === 'number') {
+        const current = value === null || value === undefined ? '' : String(value);
+        control = `<input type="number" class="embedded-json-text-filter" ${attrs} value="${escapeHtml(current)}" />`;
+    } else if (definition.type === 'position') {
+        const current = value === null || value === undefined ? '' : String(value);
+        control = `<input type="text" class="embedded-json-text-filter" ${attrs} value="${escapeHtml(current)}" list="lorebookPositionOptions-${entryId}" placeholder="before_char / after_char / 0-7" />`;
+    } else if (definition.type === 'array') {
+        const current = Array.isArray(value) ? value.join(', ') : String(value || '');
+        control = `<input type="text" class="embedded-json-text-filter" ${attrs} value="${escapeHtml(current)}" />`;
+    } else if (definition.type === 'object') {
+        const current = value && typeof value === 'object'
+            ? JSON.stringify(value, null, 2)
+            : (value === null || value === undefined ? '' : String(value));
+        control = `<textarea class="json-editor lorebook-entry-meta-object" ${attrs} rows="4">${escapeHtml(current)}</textarea>`;
+    } else {
+        control = `<input type="text" class="embedded-json-text-filter" ${attrs} value="${escapeHtml(String(value ?? ''))}" />`;
+    }
+
+    return `<div class="lorebook-field">
+        <label>${escapeHtml(definition.label)}</label>
+        ${control}
+        ${hint}
+    </div>`;
+}
+
+/**
+ * Renders one grouped section of first-class character-book controls.
+ * @param {{title: string, fields: string[]}} section
+ * @param {Record<string, any>} meta
+ * @param {number} entryId
+ * @returns {string}
+ */
+function renderLorebookFieldSection(section, meta, entryId) {
+    const fields = section.fields
+        .map((fieldKey) => renderLorebookFieldControl(fieldKey, meta, entryId))
+        .filter(Boolean)
+        .join('');
+
+    if (!fields) {
+        return '';
+    }
+
+    return `<details class="lorebook-entry-section">
+        <summary>${escapeHtml(section.title)}</summary>
+        <div class="lorebook-entry-advanced-grid">${fields}</div>
+    </details>`;
+}
+
+/**
  * Renders all lorebook entries into the card editor list container.
  */
 function renderLorebookEntries() {
@@ -597,7 +925,9 @@ function renderLorebookEntries() {
             const getManyFieldsHtml = () => {
                 const advanced = [];
                 for (const [metaKey, metaValue] of Object.entries(meta)) {
-                    if (metaKey === 'extensions' || !isVisibleLorebookMetaValue(metaValue)) {
+                    if (metaKey === 'extensions'
+                        || isKnownLorebookMetaKey(metaKey)
+                        || !isVisibleLorebookMetaValue(metaValue)) {
                         continue;
                     }
 
@@ -645,6 +975,10 @@ function renderLorebookEntries() {
             };
             
             const hasExtensions = Object.prototype.hasOwnProperty.call(meta, 'extensions');
+            const sectionsHtml = LOREBOOK_ENTRY_SECTIONS
+                .map((section) => renderLorebookFieldSection(section, meta, entry.id))
+                .join('');
+            const secondaryKeysHtml = renderLorebookFieldControl('secondaryKeys', meta, entry.id);
             
             row.innerHTML = `
                 <div class="lorebook-entry-main">
@@ -666,6 +1000,8 @@ function renderLorebookEntries() {
                             <label>Keys (comma-separated)</label>
                             <input type="text" class="embedded-json-text-filter lorebook-entry-keys" data-role="keys" placeholder="keyword1, keyword2" value="${escapedKeys}" />
                         </div>
+
+                        ${secondaryKeysHtml}
                         
                         <div class="lorebook-field">
                             <label>Content</label>
@@ -675,8 +1011,28 @@ function renderLorebookEntries() {
                         <div class="lorebook-entry-actions">
                             <button class="btn btn-secondary btn-small lorebook-entry-refine" data-action="refine" type="button" title="Refine with AI">🤖 Refine</button>
                         </div>
+
+                        <datalist id="lorebookPositionOptions-${entry.id}">
+                            <option value="before_char">Before Character</option>
+                            <option value="after_char">After Character</option>
+                            <option value="0">0 - Before Character</option>
+                            <option value="1">1 - After Character</option>
+                            <option value="2">2 - Before Author's Note</option>
+                            <option value="3">3 - After Author's Note</option>
+                            <option value="4">4 - At Depth</option>
+                            <option value="5">5 - Before Example Messages</option>
+                            <option value="6">6 - After Example Messages</option>
+                            <option value="7">7 - Outlet</option>
+                        </datalist>
+
+                        ${sectionsHtml}
                         
-                        ${getManyFieldsHtml() || '<div class="lorebook-no-advanced">No additional fields</div>'}
+                        <details class="lorebook-entry-section">
+                            <summary>Additional Fields</summary>
+                            <div class="lorebook-entry-advanced-grid">
+                                ${getManyFieldsHtml() || '<div class="lorebook-no-advanced">No additional fields</div>'}
+                            </div>
+                        </details>
                         
                         ${hasExtensions ? `
                             <details class="lorebook-entry-extensions-wrap">
@@ -705,38 +1061,63 @@ function renderLorebookEntries() {
 
     updateLorebookCount();
     syncLorebookSchemaState();
+    scheduleCardSummaryUpdate();
     debugLog('renderLorebookEntries: complete');
 }
 
 /**
- * Appends one empty character-book entry and focuses it for quick manual input.
+ * Appends one character-book entry and optionally focuses it for manual input.
+ * @param {{name?: string, content?: string, focus?: boolean}} [options]
  */
-function addLorebookEntry() {
+function addLorebookEntry(options = {}) {
     const nextMetaId = lorebookEntries.length > 0
         ? Math.max(...lorebookEntries.map((item) => Number(item?.meta?.id)).filter((value) => Number.isFinite(value))) + 1
         : 0;
 
     lorebookEntries.push({
         id: lorebookNextId++,
-        name: '',
+        name: String(options.name || '').trim(),
         keys: '',
-        content: '',
+        content: String(options.content || '').trim(),
         meta: {
             id: Number.isFinite(nextMetaId) ? nextMetaId : 0,
             enabled: true,
             constant: false,
+            vectorized: false,
             selective: false,
+            selectiveLogic: 0,
             use_regex: false,
-            case_sensitive: false,
-            insertion_order: null,
+            case_sensitive: null,
+            match_whole_words: null,
+            use_group_scoring: null,
+            insertion_order: 100,
             position: 'after_char',
+            depth: 4,
             priority: null,
+            probability: 100,
+            use_probability: false,
+            group: '',
+            group_weight: 100,
+            group_override: false,
+            scan_depth: null,
+            exclude_recursion: false,
+            prevent_recursion: false,
+            delay_until_recursion: false,
+            automation_id: '',
+            role: null,
+            sticky: 0,
+            cooldown: 0,
+            delay: 0,
             secondary_keys: [],
             extensions: {},
         },
     });
     renderLorebookEntries();
     isFormDirty = true;
+
+    if (options.focus === false) {
+        return;
+    }
 
     const newest = dom.lorebookEntries?.querySelector('.lorebook-entry:last-child .lorebook-entry-name');
     if (newest instanceof HTMLElement) {
@@ -745,82 +1126,382 @@ function addLorebookEntry() {
 }
 
 /**
- * Synchronizes one character-book entry object from rendered DOM inputs.
- * @param {number} entryId
+ * Parses one first-class character-book control value.
+ * Returns undefined when the current text is invalid and the previous value
+ * should be kept.
+ * @param {HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement} field
+ * @param {{type: string, allowEmpty?: boolean}} definition
+ * @returns {any}
  */
-function syncLorebookEntryFromDom(entryId) {
-    const entry = lorebookEntries.find((item) => item.id === entryId);
-    const row = dom.lorebookEntries?.querySelector(`.lorebook-entry[data-entry-id="${entryId}"]`);
-    if (!entry || !(row instanceof HTMLElement)) {
+function parseLorebookFieldValue(field, definition) {
+    if (definition.type === 'boolean' && field instanceof HTMLInputElement) {
+        return field.checked;
+    }
+
+    const raw = String(field.value ?? '');
+
+    if (definition.type === 'tristate') {
+        if (raw === '') {
+            return null;
+        }
+        return raw === 'true';
+    }
+
+    if (definition.type === 'number') {
+        return parseOptionalNumber(raw);
+    }
+
+    if (definition.type === 'array') {
+        return parseCommaList(raw);
+    }
+
+    if (definition.type === 'object') {
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            return null;
+        }
+
+        try {
+            const parsed = JSON.parse(trimmed);
+            return parsed && typeof parsed === 'object' ? parsed : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
+    if (definition.type === 'position') {
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            return null;
+        }
+        const numeric = Number(trimmed);
+        return Number.isFinite(numeric) ? numeric : trimmed;
+    }
+
+    if (definition.type === 'select') {
+        if (raw === '' && definition.allowEmpty) {
+            return null;
+        }
+        const numeric = Number(raw);
+        return raw !== '' && Number.isFinite(numeric) ? numeric : raw;
+    }
+
+    return raw.trim();
+}
+
+/**
+ * Applies selected Draft Intake proposals to the card editor.
+ * @param {{proposals: Array<{field: string, value: string|string[]}>, leftover: string, leftoverTarget: string}} result
+ */
+function applyTextIntakeResult(result) {
+    const targets = {
+        name: dom.cardNameInput,
+        description: dom.cardDescriptionInput,
+        personality: dom.cardPersonalityInput,
+        scenario: dom.cardScenarioInput,
+        firstMes: dom.cardFirstMesInput,
+        creatorNotes: dom.cardCreatorNotesInput,
+        mesExample: dom.cardMesExampleInput,
+        systemPrompt: dom.cardSystemPromptInput,
+        postHistory: dom.cardPostHistoryInput,
+        creator: dom.cardCreatorInput,
+        characterVersion: dom.cardCharacterVersionInput,
+    };
+
+    const schemaVersion = dom.cardSchemaVersion?.value || '2.0';
+    const v1Unsupported = new Set([
+        'tags',
+        'creatorNotes',
+        'systemPrompt',
+        'postHistory',
+        'alternateGreetings',
+        'creator',
+        'characterVersion',
+        'groupOnlyGreetings',
+    ]);
+
+    let applied = 0;
+    let skipped = 0;
+    for (const proposal of result.proposals || []) {
+        if (schemaVersion === '1.0' && v1Unsupported.has(proposal.field)) {
+            skipped += 1;
+            continue;
+        }
+        if (schemaVersion === '2.0' && proposal.field === 'groupOnlyGreetings') {
+            skipped += 1;
+            continue;
+        }
+
+        const values = Array.isArray(proposal.value)
+            ? proposal.value.map((item) => String(item || '').trim()).filter(Boolean)
+            : [];
+
+        if (proposal.field === 'tags') {
+            if (dom.cardTagsInput) {
+                dom.cardTagsInput.value = values.join(', ');
+                applied += 1;
+            }
+            continue;
+        }
+
+        if (proposal.field === 'alternateGreetings') {
+            alternateGreetings = values;
+            renderGreetingLists();
+            applied += 1;
+            continue;
+        }
+
+        if (proposal.field === 'groupOnlyGreetings') {
+            groupOnlyGreetings = values;
+            renderGreetingLists();
+            applied += 1;
+            continue;
+        }
+
+        const target = targets[proposal.field];
+        if (target) {
+            target.value = String(proposal.value ?? '');
+            applied += 1;
+        }
+    }
+
+    const leftover = String(result.leftover || '').trim();
+    if (leftover) {
+        if (result.leftoverTarget === 'lorebook' && schemaVersion !== '1.0') {
+            addLorebookEntry({ name: 'Pasted notes', content: leftover, focus: false });
+        } else {
+            // V1 has no creator notes or character book, so keep unmatched text
+            // in the description rather than silently dropping it.
+            const target = schemaVersion === '1.0' ? dom.cardDescriptionInput : dom.cardCreatorNotesInput;
+            if (target) {
+                const existing = String(target.value || '').trim();
+                target.value = existing ? `${existing}\n\n${leftover}` : leftover;
+            }
+        }
+        applied += 1;
+    }
+
+    if (applied === 0) {
+        setStatus(skipped > 0
+            ? `Draft Intake: ${skipped} field${skipped === 1 ? '' : 's'} not supported by schema v${schemaVersion.slice(0, 1)}.`
+            : 'Draft Intake: nothing selected.');
         return;
     }
 
-    const name = row.querySelector('[data-role="name"]');
-    const keys = row.querySelector('[data-role="keys"]');
-    const content = row.querySelector('[data-role="content"]');
+    isFormDirty = true;
+    updateCardSummary();
+    const skippedText = skipped > 0
+        ? ` Skipped ${skipped} field${skipped === 1 ? '' : 's'} not supported by schema v${schemaVersion.slice(0, 1)}.`
+        : '';
+    setStatus(`Draft Intake: applied ${applied} field${applied === 1 ? '' : 's'}.${skippedText}`);
+}
 
-    entry.name = String(/** @type {HTMLInputElement | null} */ (name)?.value || '').trim();
-    entry.keys = normalizeLorebookKeys(String(/** @type {HTMLInputElement | null} */ (keys)?.value || ''));
-    entry.content = String(/** @type {HTMLTextAreaElement | null} */ (content)?.value || '').trim();
+/**
+ * Returns true for controls that can represent a character-book field.
+ * @param {unknown} value
+ * @returns {boolean}
+ */
+function isLorebookControl(value) {
+    return value instanceof HTMLInputElement
+        || value instanceof HTMLTextAreaElement
+        || value instanceof HTMLSelectElement;
+}
 
-    const nextMeta = {
-        ...(entry.meta && typeof entry.meta === 'object' ? entry.meta : {}),
-    };
-
-    const metaFields = row.querySelectorAll('[data-meta-key]');
-    for (const field of metaFields) {
-        if (!(field instanceof HTMLInputElement) && !(field instanceof HTMLTextAreaElement)) {
-            continue;
-        }
-
-        const metaKey = String(field.getAttribute('data-meta-key') || '').trim();
-        const metaType = String(field.getAttribute('data-meta-type') || 'string').trim();
-        if (!metaKey) {
-            continue;
-        }
-
-        if (metaType === 'boolean' && field instanceof HTMLInputElement) {
-            nextMeta[metaKey] = field.checked;
-            continue;
-        }
-
-        if (metaType === 'number' && field instanceof HTMLInputElement) {
-            const raw = field.value.trim();
-            nextMeta[metaKey] = raw.length === 0 ? null : (Number.isFinite(Number(raw)) ? Number(raw) : null);
-            continue;
-        }
-
-        if (metaType === 'array' && field instanceof HTMLInputElement) {
-            nextMeta[metaKey] = field.value
-                .split(',')
-                .map((item) => item.trim())
-                .filter((item) => item.length > 0);
-            continue;
-        }
-
-        if (metaType === 'object' && field instanceof HTMLTextAreaElement) {
-            const raw = field.value.trim();
-            if (!raw) {
-                nextMeta[metaKey] = {};
-                continue;
-            }
-
-            try {
-                const parsed = JSON.parse(raw);
-                if (parsed && typeof parsed === 'object') {
-                    nextMeta[metaKey] = parsed;
-                }
-            } catch {
-                // Keep previous value if JSON is invalid while typing.
-            }
-            continue;
-        }
-
-        const raw = field.value;
-        nextMeta[metaKey] = raw;
+/**
+ * Parses one generic (non-first-class) character-book metadata control.
+ * Returns undefined when the current text is invalid and the previous value
+ * should be kept.
+ * @param {HTMLInputElement | HTMLTextAreaElement} field
+ * @param {string} metaType
+ * @returns {any}
+ */
+function parseLorebookMetaValue(field, metaType) {
+    if (metaType === 'boolean' && field instanceof HTMLInputElement) {
+        return field.checked;
     }
 
-    entry.meta = nextMeta;
+    if (metaType === 'number' && field instanceof HTMLInputElement) {
+        const raw = field.value.trim();
+        return raw.length === 0 ? null : (Number.isFinite(Number(raw)) ? Number(raw) : null);
+    }
+
+    if (metaType === 'array' && field instanceof HTMLInputElement) {
+        return field.value
+            .split(',')
+            .map((item) => item.trim())
+            .filter((item) => item.length > 0);
+    }
+
+    if (metaType === 'object' && field instanceof HTMLTextAreaElement) {
+        const raw = field.value.trim();
+        if (!raw) {
+            return {};
+        }
+
+        try {
+            const parsed = JSON.parse(raw);
+            return parsed && typeof parsed === 'object' ? parsed : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
+    return field.value;
+}
+
+/**
+ * Finds the rendered row for one character-book entry.
+ * @param {number} entryId
+ * @returns {HTMLElement | null}
+ */
+function findLorebookRow(entryId) {
+    const row = dom.lorebookEntries?.querySelector(`.lorebook-entry[data-entry-id="${entryId}"]`);
+    return row instanceof HTMLElement ? row : null;
+}
+
+/**
+ * Rewrites the raw Extensions JSON editor after first-class controls changed
+ * values stored inside `extensions`.
+ * @param {HTMLElement | null} row
+ * @param {Record<string, any>} meta
+ */
+function refreshLorebookExtensionsEditor(row, meta) {
+    const editor = row?.querySelector('textarea[data-meta-key="extensions"]');
+    if (!(editor instanceof HTMLTextAreaElement)) {
+        return;
+    }
+
+    const extensions = meta && typeof meta.extensions === 'object' && !Array.isArray(meta.extensions)
+        ? meta.extensions
+        : {};
+    editor.value = JSON.stringify(extensions, null, 2);
+}
+
+/**
+ * Rewrites the first-class controls after the raw Extensions JSON editor
+ * changed values stored inside `extensions`.
+ * @param {HTMLElement | null} row
+ * @param {Record<string, any>} meta
+ */
+function refreshLorebookFieldControls(row, meta) {
+    if (!row) {
+        return;
+    }
+
+    for (const control of row.querySelectorAll('[data-lorebook-field]')) {
+        if (!isLorebookControl(control)) {
+            continue;
+        }
+
+        const fieldKey = String(control.getAttribute('data-lorebook-field') || '').trim();
+        const definition = LOREBOOK_FIELD_DEFS[fieldKey];
+        if (!definition) {
+            continue;
+        }
+
+        const value = readLorebookField(meta, fieldKey);
+        if (definition.type === 'boolean' && control instanceof HTMLInputElement) {
+            control.checked = value === true;
+            continue;
+        }
+
+        if (definition.type === 'object' && control instanceof HTMLTextAreaElement) {
+            control.value = value && typeof value === 'object'
+                ? JSON.stringify(value, null, 2)
+                : (value === null || value === undefined ? '' : String(value));
+            continue;
+        }
+
+        if (definition.type === 'array') {
+            control.value = Array.isArray(value) ? value.join(', ') : String(value ?? '');
+            continue;
+        }
+
+        control.value = value === null || value === undefined ? '' : String(value);
+    }
+}
+
+/**
+ * Synchronizes one changed character-book control into the in-memory entry.
+ * Reading only the changed control keeps nested `extensions` values and the raw
+ * Extensions editor from clobbering each other on every keystroke.
+ * @param {number} entryId
+ * @param {unknown} target
+ */
+function syncLorebookEntryFieldFromDom(entryId, target) {
+    const entry = lorebookEntries.find((item) => item.id === entryId);
+    if (!entry || !isLorebookControl(target)) {
+        return;
+    }
+
+    const role = String(target.getAttribute('data-role') || '').trim();
+    if (role === 'name') {
+        entry.name = String(target.value || '').trim();
+        return;
+    }
+    if (role === 'keys') {
+        entry.keys = normalizeLorebookKeys(String(target.value || ''));
+        return;
+    }
+    if (role === 'content') {
+        entry.content = String(target.value || '').trim();
+        return;
+    }
+
+    if (!entry.meta || typeof entry.meta !== 'object') {
+        entry.meta = {};
+    }
+
+    const fieldKey = String(target.getAttribute('data-lorebook-field') || '').trim();
+    if (fieldKey) {
+        const definition = LOREBOOK_FIELD_DEFS[fieldKey];
+        if (!definition) {
+            return;
+        }
+
+        const value = parseLorebookFieldValue(target, definition);
+        if (value !== undefined) {
+            writeLorebookField(entry.meta, fieldKey, value);
+            refreshLorebookExtensionsEditor(findLorebookRow(entryId), entry.meta);
+        }
+        return;
+    }
+
+    const metaKey = String(target.getAttribute('data-meta-key') || '').trim();
+    if (!metaKey) {
+        return;
+    }
+
+    const metaType = String(target.getAttribute('data-meta-type') || 'string').trim();
+    const value = parseLorebookMetaValue(target, metaType);
+    if (value === undefined) {
+        return;
+    }
+
+    entry.meta[metaKey] = value;
+    if (metaKey === 'extensions') {
+        refreshLorebookFieldControls(findLorebookRow(entryId), entry.meta);
+    }
+}
+
+/**
+ * Synchronizes one character-book entry object from all rendered DOM inputs.
+ * Used before AI refinement, where every control should be committed.
+ * @param {number} entryId
+ */
+function syncLorebookEntryFromDom(entryId) {
+    const row = findLorebookRow(entryId);
+    if (!lorebookEntries.some((item) => item.id === entryId) || !row) {
+        return;
+    }
+
+    // Raw metadata first, then first-class controls, so a dedicated control
+    // wins when both it and the Extensions JSON describe the same field.
+    for (const selector of ['[data-meta-key]', '[data-lorebook-field]', '[data-role]']) {
+        for (const field of row.querySelectorAll(selector)) {
+            syncLorebookEntryFieldFromDom(entryId, field);
+        }
+    }
 }
 
 /**
@@ -846,6 +1527,12 @@ async function generateCardField(targetField, options = {}) {
     const config = GENERATION_FIELD_CONFIG[targetField];
     const button = config?.button?.();
     if (!config || !button) {
+        return;
+    }
+
+    const schemaVersion = dom.cardSchemaVersion?.value || '2.0';
+    if (!isGenerationFieldSupportedForSchema(targetField, schemaVersion)) {
+        setStatus('This field is not part of the selected card schema.');
         return;
     }
 
@@ -918,6 +1605,7 @@ async function generateCardField(targetField, options = {}) {
         }
 
         isFormDirty = true;
+        scheduleCardSummaryUpdate();
         if (!options.quietStatus) {
             setStatus(`${isRegenerate ? 'Regenerated' : 'Generated'} ${targetField.replace('_', ' ')}.`);
         }
@@ -947,6 +1635,7 @@ function revertGeneratedField(targetField) {
     generationHistory[targetField] = { original: '', generated: '', hasGenerated: false };
     setGenerationActionVisibility(targetField, false);
     isFormDirty = true;
+    scheduleCardSummaryUpdate();
     setStatus(`Reverted ${targetField.replace('_', ' ')}.`);
 }
 
@@ -958,10 +1647,13 @@ async function generateAllEmptyFields() {
         return;
     }
 
+    const schemaVersion = dom.cardSchemaVersion?.value || '2.0';
     const orderedFields = /** @type {CardGenerationField[]} */ (['name', 'description', 'first_mes', 'creator_notes', 'scenario', 'tags', 'visual_desc']);
     const targets = orderedFields.filter((field) => {
         const config = GENERATION_FIELD_CONFIG[field];
-        return config && !String(config.getValue?.() || '').trim();
+        return config
+            && isGenerationFieldSupportedForSchema(field, schemaVersion)
+            && !String(config.getValue?.() || '').trim();
     });
 
     if (targets.length === 0) {
@@ -1945,6 +2637,7 @@ export function initCardEditor(options) {
     reloadSelectedFile = options?.onReloadSelectedFile || reloadSelectedFile;
     reloadDirectory = options?.onReloadDirectory || reloadDirectory;
     loadFileMetadata = options?.onLoadFileMetadata || loadFileMetadata;
+    initTextIntakeModal();
 
     dom.createCardBtn?.addEventListener('click', async () => {
         await startCreateCardMode();
@@ -1971,6 +2664,38 @@ export function initCardEditor(options) {
 
     dom.cardExportJsonBtn?.addEventListener('click', async () => {
         await exportCurrentCardJson();
+    });
+
+    dom.cardTokenFlag?.addEventListener('click', () => {
+        const details = dom.cardModelViewDetails;
+        if (!details) {
+            return;
+        }
+
+        details.open = true;
+        details.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        const summary = details.querySelector('summary');
+        if (summary instanceof HTMLElement) {
+            summary.focus({ preventScroll: true });
+        }
+    });
+
+    dom.cardLorebookFlag?.addEventListener('click', () => {
+        const section = dom.cardLorebookSection;
+        if (!section) {
+            return;
+        }
+
+        section.open = true;
+        section.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        const summary = section.querySelector('summary');
+        if (summary instanceof HTMLElement) {
+            summary.focus({ preventScroll: true });
+        }
+    });
+
+    dom.cardPasteTextBtn?.addEventListener('click', () => {
+        openTextIntakeModal({ onApply: applyTextIntakeResult });
     });
 
     dom.cardImportJsonBtn?.addEventListener('click', async () => {
@@ -2053,6 +2778,9 @@ export function initCardEditor(options) {
 
     dom.cardGenerateImageBtn?.addEventListener('click', async () => {
         await generateCardImage();
+    });
+    dom.cardCancelImageBtn?.addEventListener('click', async () => {
+        await cancelCardImageGeneration();
     });
     dom.cardPreset1000x1500Btn?.addEventListener('click', () => {
         applyPortraitPreset(IMAGE_PORTRAIT_PRESETS[0].width, IMAGE_PORTRAIT_PRESETS[0].height);
@@ -2160,6 +2888,19 @@ export function initCardEditor(options) {
         dom.cardScenarioInput,
         dom.cardTagsInput,
         dom.cardVisualDescriptionInput,
+        dom.cardPersonalityInput,
+        dom.cardMesExampleInput,
+        dom.cardSystemPromptInput,
+        dom.cardPostHistoryInput,
+        dom.cardCreatorInput,
+        dom.cardCharacterVersionInput,
+        dom.cardCreationDateInput,
+        dom.cardModificationDateInput,
+        dom.lorebookNameInput,
+        dom.lorebookDescriptionInput,
+        dom.lorebookScanDepthInput,
+        dom.lorebookTokenBudgetInput,
+        dom.lorebookRecursiveScanningInput,
     ];
 
     for (const field of formDirtyElements) {
@@ -2170,6 +2911,7 @@ export function initCardEditor(options) {
 
             isFormDirty = true;
             setStatus('');
+            scheduleCardSummaryUpdate();
         });
     }
 
@@ -2178,7 +2920,17 @@ export function initCardEditor(options) {
             return;
         }
         syncLorebookSchemaState();
+        syncAdvancedSchemaState();
         isFormDirty = true;
+        scheduleCardSummaryUpdate();
+    });
+
+    dom.cardAddAlternateGreetingBtn?.addEventListener('click', () => {
+        addGreeting('alternate');
+    });
+
+    dom.cardAddGroupOnlyGreetingBtn?.addEventListener('click', () => {
+        addGreeting('group');
     });
 
     for (const field of trackedFieldElements) {
@@ -2229,8 +2981,9 @@ export function initCardEditor(options) {
             return;
         }
 
-        syncLorebookEntryFromDom(entryId);
+        syncLorebookEntryFieldFromDom(entryId, target);
         isFormDirty = true;
+        scheduleCardSummaryUpdate();
     });
 
     dom.lorebookEntries?.addEventListener('click', async (event) => {
@@ -2273,8 +3026,11 @@ export function initCardEditor(options) {
     });
 
     renderLorebookEntries();
+    renderGreetingLists();
     syncLorebookSchemaState();
+    syncAdvancedSchemaState();
     updateGenerationButtonAvailability();
+    updateCardSummary();
 }
 
 /**
@@ -2364,6 +3120,8 @@ export async function startCreateCardMode() {
     selectFileInList(null);
     clearFields();
     dom.cardSchemaVersion.value = '3.0';
+    syncLorebookSchemaState();
+    syncAdvancedSchemaState();
     showCardEditor('create');
     hideMetadataSections();
     updateNewCardEntryVisibility();
@@ -2511,6 +3269,7 @@ export function hideCardEditor() {
     if (dom.cardImageToolsPanel) {
         dom.cardImageToolsPanel.style.display = 'none';
     }
+    loadedCardPayload = null;
     resolvePendingCardConfirm(false);
     isFormDirty = false;
     resetGenerationHistory();
@@ -2536,11 +3295,21 @@ async function generateCardImage() {
         return;
     }
 
+    const previousLabel = dom.cardGenerateImageBtn?.textContent || '🎨 Generate Image';
+    const abortController = new AbortController();
+    activeImageAbortController = abortController;
+    activeImageJob = null;
+    let succeeded = false;
+
     isGeneratingImage = true;
 
     if (dom.cardGenerateImageBtn) {
         dom.cardGenerateImageBtn.disabled = true;
         dom.cardGenerateImageBtn.textContent = 'Generating...';
+    }
+    if (dom.cardCancelImageBtn) {
+        dom.cardCancelImageBtn.disabled = false;
+        dom.cardCancelImageBtn.textContent = 'Cancel';
     }
     if (dom.cardImageGenerationProgress) {
         dom.cardImageGenerationProgress.style.display = 'block';
@@ -2556,25 +3325,66 @@ async function generateCardImage() {
     };
 
     try {
-        const dataUrl = await executeComfyWorkflow(comfyPrompt, onProgress);
+        const dataUrl = await executeComfyWorkflow(comfyPrompt, onProgress, {
+            signal: abortController.signal,
+            onJobStarted: (job) => {
+                activeImageJob = job;
+            },
+        });
         generatedImageDataUrl = dataUrl;
         applyCreateImageDataUrl(dataUrl, 'comfyui-generated.png', { resetOriginal: true });
         setStatus(visualDescription
             ? 'Image generated successfully using Visual Description.'
             : 'Image generated successfully using Description (Visual Description was empty).');
-        if (dom.cardGenerateImageBtn) {
-            dom.cardGenerateImageBtn.textContent = '🎨 Regenerate Image';
-        }
+        succeeded = true;
     } catch (error) {
-        setStatus(`Image generation failed: ${String(error)}`);
+        if (error?.name === 'AbortError') {
+            setStatus('Image generation cancelled.');
+        } else {
+            setStatus(`Image generation failed: ${String(error)}`);
+        }
     } finally {
         isGeneratingImage = false;
+        activeImageAbortController = null;
+        activeImageJob = null;
         if (dom.cardGenerateImageBtn) {
             dom.cardGenerateImageBtn.disabled = false;
+            dom.cardGenerateImageBtn.textContent = succeeded ? '🎨 Regenerate Image' : previousLabel;
         }
         if (dom.cardImageGenerationProgress) {
             dom.cardImageGenerationProgress.style.display = 'none';
         }
+    }
+}
+
+/**
+ * Cancels the current image generation and asks the backend to stop the job.
+ * Local ComfyUI interrupts its active prompt; RunPod cancels the named job.
+ */
+async function cancelCardImageGeneration() {
+    if (!isGeneratingImage) {
+        return;
+    }
+
+    const job = activeImageJob;
+    if (dom.cardCancelImageBtn) {
+        dom.cardCancelImageBtn.disabled = true;
+        dom.cardCancelImageBtn.textContent = 'Cancelling...';
+    }
+    if (dom.cardImageGenerationStatus) {
+        dom.cardImageGenerationStatus.textContent = 'Cancelling...';
+    }
+
+    activeImageAbortController?.abort();
+
+    if (!job) {
+        return;
+    }
+
+    try {
+        await cancelComfyJob(job);
+    } catch (error) {
+        setStatus(`Cancel request failed: ${String(error)}`);
     }
 }
 
@@ -2673,6 +3483,33 @@ export async function exportCurrentCardJson() {
 }
 
 /**
+ * Opens Draft Intake with raw pasted or loaded text.
+ * @param {string} text
+ */
+export function openTextIntakeFromText(text) {
+    openTextIntakeModal({
+        onApply: applyTextIntakeResult,
+        initialText: text,
+    });
+}
+
+/**
+ * Opens Draft Intake with text loaded from a dropped or selected file.
+ * @param {string} filePath
+ * @returns {Promise<boolean>} True when the text was loaded.
+ */
+export async function openTextIntakeFromFile(filePath) {
+    try {
+        const text = await readTextFile(filePath);
+        openTextIntakeFromText(text);
+        return true;
+    } catch (error) {
+        setStatus(`Draft Intake failed to read the file: ${String(error)}`);
+        return false;
+    }
+}
+
+/**
  * Imports card JSON via file picker and populates current form fields.
  */
 export async function importJsonFromFile() {
@@ -2747,8 +3584,210 @@ export async function importJsonText(jsonText) {
 }
 
 /**
+ * Renders the per-section Model View list.
+ * @param {ReturnType<typeof buildCardContext>} context
+ */
+function renderCardModelSections(context) {
+    if (!dom.cardModelViewSections) {
+        return;
+    }
+
+    const summary = `<div class="card-model-view-summary">
+        <span>Card ${formatExactTokenCount(context.cardTokens)}</span>
+        <span>Always-active lore ${formatExactTokenCount(context.alwaysActiveTokens)}</span>
+        <span>Context ${formatExactTokenCount(context.contextTokens)}</span>
+    </div>`;
+
+    dom.cardModelViewSections.innerHTML = summary + context.sections.map((section) => {
+        const isEmpty = section.text.length === 0;
+        return `<details class="card-model-view-section${isEmpty ? ' is-empty' : ''}">
+            <summary>
+                <span>${escapeHtml(section.label)}</span>
+                <span class="card-model-view-tokens">${formatExactTokenCount(section.tokens)}</span>
+            </summary>
+            <pre>${escapeHtml(isEmpty ? '(empty)' : section.text)}</pre>
+        </details>`;
+    }).join('');
+}
+
+/**
+ * Renders the lorebook cost summary and entry list for Model View.
+ * @param {ReturnType<typeof buildCardContext>} context
+ */
+function renderCardModelLorebook(context) {
+    if (!dom.cardModelViewLorebook) {
+        return;
+    }
+
+    if (!context.hasLorebook) {
+        dom.cardModelViewLorebook.innerHTML = '<div class="card-model-view-empty">No character-book entries.</div>';
+        return;
+    }
+
+    const entries = context.entries.map((entry) => {
+        const badges = [
+            entry.constant ? '<span class="card-model-view-badge is-constant">Always active</span>' : '',
+            entry.enabled ? '' : '<span class="card-model-view-badge is-disabled">Disabled</span>',
+        ].filter(Boolean).join('');
+
+        return `<div class="card-model-view-entry">
+            <div class="card-model-view-entry-main">
+                <span class="card-model-view-entry-name">${escapeHtml(entry.name)}</span>
+                <span class="card-model-view-tokens">${formatExactTokenCount(entry.tokens)}</span>
+                ${badges}
+            </div>
+            ${entry.keys ? `<div class="card-model-view-entry-keys">${escapeHtml(entry.keys)}</div>` : ''}
+        </div>`;
+    }).join('');
+
+    dom.cardModelViewLorebook.innerHTML = `
+        <div class="card-model-view-lorebook-heading">Character Book</div>
+        <div class="card-model-view-lorebook-summary">
+            <span>${context.entryCount} entr${context.entryCount === 1 ? 'y' : 'ies'}</span>
+            <span>${formatExactTokenCount(context.lorebookTokens)} enabled</span>
+            <span>${formatExactTokenCount(context.alwaysActiveTokens)} always active</span>
+        </div>
+        <div class="card-model-view-entry-list">${entries}</div>
+    `;
+}
+
+/**
+ * Recomputes header flags and Model View from the current form.
+ */
+function updateCardSummary() {
+    if (!dom.cardTokenFlag && !dom.cardModelViewSections) {
+        return;
+    }
+
+    const context = buildCardContext(readFormData());
+    const tagCount = context.tags.length;
+
+    if (dom.cardTokenFlag) {
+        dom.cardTokenFlag.textContent = formatTokenCount(context.cardTokens);
+        dom.cardTokenFlag.title = `${formatExactTokenCount(context.cardTokens)} card; ${formatExactTokenCount(context.alwaysActiveTokens)} always-active lore; ${formatExactTokenCount(context.contextTokens)} estimated context. Open Model View.`;
+    }
+
+    if (dom.cardTagsFlag) {
+        dom.cardTagsFlag.innerHTML = '';
+        dom.cardTagsFlag.title = tagCount === 0 ? 'No tags' : context.tags.join(', ');
+
+        if (tagCount === 0) {
+            const empty = document.createElement('span');
+            empty.className = 'card-editor-flag card-editor-tag is-empty';
+            empty.textContent = 'No tags';
+            dom.cardTagsFlag.appendChild(empty);
+        } else {
+            for (const tag of context.tags) {
+                const chip = document.createElement('span');
+                const tagText = String(tag);
+                chip.className = 'card-editor-flag card-editor-tag';
+                chip.dataset.tag = tagText;
+                chip.textContent = tagText;
+                chip.title = tagText;
+                dom.cardTagsFlag.appendChild(chip);
+            }
+        }
+    }
+
+    if (dom.cardLorebookFlag) {
+        dom.cardLorebookFlag.textContent = context.hasLorebook
+            ? `${context.entryCount} lore entr${context.entryCount === 1 ? 'y' : 'ies'}`
+            : 'No lorebook';
+        dom.cardLorebookFlag.title = context.hasLorebook
+            ? `${context.entryCount} entries, ${context.constantCount} always active. Open Character Books.`
+            : 'No character book. Open Character Books to add entries.';
+    }
+
+    if (dom.cardModelViewTotal) {
+        dom.cardModelViewTotal.textContent = formatTokenCount(context.contextTokens);
+        dom.cardModelViewTotal.title = formatExactTokenCount(context.contextTokens);
+    }
+
+    renderCardModelSections(context);
+    renderCardModelLorebook(context);
+}
+
+/**
+ * Debounces Model View updates while the author types.
+ */
+function scheduleCardSummaryUpdate() {
+    if (cardSummaryTimer) {
+        clearTimeout(cardSummaryTimer);
+    }
+
+    cardSummaryTimer = setTimeout(() => {
+        cardSummaryTimer = null;
+        updateCardSummary();
+    }, 120);
+}
+
+/**
+ * Reads character-book-level settings from the editor.
+ * @returns {{name: string, description: string, scanDepth: number | null | undefined, tokenBudget: number | null | undefined, recursiveScanning: boolean}}
+ */
+function readCharacterBookSettings() {
+    return {
+        name: String(dom.lorebookNameInput?.value || '').trim(),
+        description: String(dom.lorebookDescriptionInput?.value || '').trim(),
+        scanDepth: parseOptionalNumber(dom.lorebookScanDepthInput?.value),
+        tokenBudget: parseOptionalNumber(dom.lorebookTokenBudgetInput?.value),
+        recursiveScanning: Boolean(dom.lorebookRecursiveScanningInput?.checked),
+    };
+}
+
+/**
+ * Writes character-book-level settings into the editor.
+ * @param {any} book
+ */
+function writeCharacterBookSettings(book) {
+    const settings = book && typeof book === 'object' && !Array.isArray(book) ? book : {};
+
+    if (dom.lorebookNameInput) {
+        dom.lorebookNameInput.value = typeof settings.name === 'string' ? settings.name : '';
+    }
+    if (dom.lorebookDescriptionInput) {
+        dom.lorebookDescriptionInput.value = typeof settings.description === 'string' ? settings.description : '';
+    }
+    if (dom.lorebookScanDepthInput) {
+        dom.lorebookScanDepthInput.value = (typeof settings.scan_depth === 'number'
+            || (typeof settings.scan_depth === 'string' && settings.scan_depth.trim() !== ''))
+            ? String(settings.scan_depth)
+            : '';
+    }
+    if (dom.lorebookTokenBudgetInput) {
+        dom.lorebookTokenBudgetInput.value = (typeof settings.token_budget === 'number'
+            || (typeof settings.token_budget === 'string' && settings.token_budget.trim() !== ''))
+            ? String(settings.token_budget)
+            : '';
+    }
+    if (dom.lorebookRecursiveScanningInput) {
+        dom.lorebookRecursiveScanningInput.checked = settings.recursive_scanning === true;
+    }
+}
+
+/**
  * Reads card form values and returns normalized payload fields.
- * @returns {{schemaVersion: string, name: string, description: string, firstMes: string, creatorNotes: string, scenario: string, tags: string[], characterBook: Array<{name: string, keys: string, content: string, meta: Record<string, any>}>}}
+ * @returns {{
+ *   schemaVersion: string,
+ *   name: string,
+ *   description: string,
+ *   firstMes: string,
+ *   creatorNotes: string,
+ *   scenario: string,
+ *   tags: string[],
+ *   characterBook: Array<{name: string, keys: string, content: string, meta: Record<string, any>}>,
+ *   characterBookSettings: {name: string, description: string, scanDepth: number | null | undefined, tokenBudget: number | null | undefined, recursiveScanning: boolean},
+ *   personality: string,
+ *   mesExample: string,
+ *   systemPrompt: string,
+ *   postHistoryInstructions: string,
+ *   alternateGreetings: string[],
+ *   creator: string,
+ *   characterVersion: string,
+ *   groupOnlyGreetings: string[],
+ *   creationDate: number | null | undefined,
+ *   modificationDate: number | null | undefined,
+ * }}
  */
 export function readFormData() {
     const lorebook = lorebookEntries
@@ -2771,120 +3810,35 @@ export function readFormData() {
             .map((item) => item.trim())
             .filter((item) => item.length > 0),
         characterBook: lorebook,
+        characterBookSettings: readCharacterBookSettings(),
+        personality: (dom.cardPersonalityInput?.value || '').trim(),
+        mesExample: (dom.cardMesExampleInput?.value || '').trim(),
+        systemPrompt: (dom.cardSystemPromptInput?.value || '').trim(),
+        postHistoryInstructions: (dom.cardPostHistoryInput?.value || '').trim(),
+        alternateGreetings: alternateGreetings
+            .map((item) => String(item || '').trim())
+            .filter(Boolean),
+        creator: (dom.cardCreatorInput?.value || '').trim(),
+        characterVersion: (dom.cardCharacterVersionInput?.value || '').trim(),
+        groupOnlyGreetings: groupOnlyGreetings
+            .map((item) => String(item || '').trim())
+            .filter(Boolean),
+        creationDate: readOptionalTimestamp(dom.cardCreationDateInput),
+        modificationDate: readOptionalTimestamp(dom.cardModificationDateInput),
     };
 }
 
 /**
  * Builds a schema-specific card JSON payload from normalized form values.
+ * When a card was loaded, the merge keeps fields the editor does not expose
+ * (advanced V2/V3 fields, extensions, unknown keys, book-level settings).
  * @param {{schemaVersion: string, name: string, description: string, firstMes: string, creatorNotes: string, scenario: string, tags: string[], characterBook: Array<{name: string, keys: string, content: string, meta: Record<string, any>}>}} form
+ * @param {any} [basePayload] Original parsed card payload; defaults to the loaded card.
+ * @returns {Record<string, any>}
  */
-export function buildCardPayload(form) {
-    if (form.schemaVersion === '1.0') {
-        return {
-            name: form.name,
-            description: form.description,
-            personality: form.creatorNotes,
-            scenario: form.scenario,
-            first_mes: form.firstMes,
-            mes_example: '',
-        };
-    }
-
-    const baseData = {
-        name: form.name,
-        description: form.description,
-        personality: '',
-        scenario: form.scenario,
-        first_mes: form.firstMes,
-        mes_example: '',
-        creator_notes: form.creatorNotes,
-        system_prompt: '',
-        post_history_instructions: '',
-        tags: form.tags,
-        creator: '',
-        character_version: '',
-        alternate_greetings: [],
-        extensions: {},
-    };
-
-    const characterBookEntries = (form.characterBook || []).map((entry, index) => {
-        const keys = normalizeLorebookKeys(entry.keys)
-            .split(',')
-            .map((item) => item.trim())
-            .filter((item) => item.length > 0);
-        const meta = entry.meta && typeof entry.meta === 'object' ? entry.meta : {};
-
-        const normalizedMeta = {};
-        for (const [metaKey, metaValue] of Object.entries(meta)) {
-            if (metaKey === 'keys' || metaKey === 'key' || metaKey === 'content' || metaKey === 'text') {
-                continue;
-            }
-            normalizedMeta[metaKey] = metaValue;
-        }
-
-        const output = {
-            ...normalizedMeta,
-            id: Number.isFinite(Number(normalizedMeta.id)) ? Number(normalizedMeta.id) : index,
-            keys,
-            content: String(entry.content || '').trim(),
-            comment: String(entry.name || '').trim(),
-        };
-
-        if (typeof output.name !== 'string' || output.name.trim().length === 0) {
-            output.name = String(entry.name || '').trim();
-        }
-
-        return output;
-    }).filter((entry) => {
-        if (Array.isArray(entry.keys) && entry.keys.length > 0) {
-            return true;
-        }
-        if (typeof entry.content === 'string' && entry.content.trim().length > 0) {
-            return true;
-        }
-        if (typeof entry.comment === 'string' && entry.comment.trim().length > 0) {
-            return true;
-        }
-
-        return Object.entries(entry)
-            .some(([key, value]) => key !== 'keys' && key !== 'content' && key !== 'comment' && isVisibleLorebookMetaValue(value));
-    });
-
-    const characterBook = characterBookEntries.length > 0
-        ? {
-            name: '',
-            description: '',
-            scan_depth: 2,
-            token_budget: 512,
-            recursive_scanning: false,
-            extensions: {},
-            entries: characterBookEntries,
-        }
-        : null;
-
-    if (form.schemaVersion === '3.0') {
-
-        const data = {
-            ...baseData,
-            group_only_greetings: [],
-            ...(characterBook ? { character_book: characterBook } : {}),
-        };
-        return {
-            spec: 'chara_card_v3',
-            spec_version: '3.0',
-            data,
-        };
-    }
-
-    const data = {
-        ...baseData,
-        ...(characterBook ? { character_book: characterBook } : {}),
-    };
-    return {
-        spec: 'chara_card_v2',
-        spec_version: '2.0',
-        data,
-    };
+export function buildCardPayload(form, basePayload = loadedCardPayload) {
+    const baseSchemaVersion = basePayload ? detectSchemaVersion(basePayload) : null;
+    return buildCardPayloadFromForm(form, basePayload, baseSchemaVersion);
 }
 
 /**
@@ -2990,6 +3944,10 @@ export function populateFromCard(parsed) {
     const schemaVersion = detectSchemaVersion(parsed) || '2.0';
 
     debugLog('populateFromCard: schema =', schemaVersion);
+
+    // Keep the original payload so edits update this document instead of
+    // rebuilding it and dropping fields the form does not expose.
+    loadedCardPayload = JSON.parse(JSON.stringify(parsed));
     
     isPopulating = true;
     dom.cardSchemaVersion.value = schemaVersion;
@@ -3000,13 +3958,30 @@ export function populateFromCard(parsed) {
     dom.cardFirstMesInput.value = typeof card.first_mes === 'string' ? card.first_mes : '';
     dom.cardCreatorNotesInput.value = typeof card.creator_notes === 'string'
         ? card.creator_notes
-        : (typeof card.notes === 'string'
-            ? card.notes
-            : (typeof card.personality === 'string' ? card.personality : ''));
+        : (typeof card.notes === 'string' ? card.notes : '');
     dom.cardScenarioInput.value = typeof card.scenario === 'string'
         ? card.scenario
         : (card.persona && typeof card.persona === 'object' && typeof card.persona.scenario === 'string' ? card.persona.scenario : '');
-    dom.cardTagsInput.value = Array.isArray(card.tags) ? card.tags.join(', ') : '';
+    const cardTags = Array.isArray(card.tags)
+        ? card.tags
+        : (typeof card.tags === 'string' ? card.tags.split(',') : []);
+    dom.cardTagsInput.value = cardTags.map((tag) => String(tag || '').trim()).filter(Boolean).join(', ');
+    dom.cardPersonalityInput.value = typeof card.personality === 'string' ? card.personality : '';
+    dom.cardMesExampleInput.value = typeof card.mes_example === 'string' ? card.mes_example : '';
+    dom.cardSystemPromptInput.value = typeof card.system_prompt === 'string' ? card.system_prompt : '';
+    dom.cardPostHistoryInput.value = typeof card.post_history_instructions === 'string'
+        ? card.post_history_instructions
+        : '';
+    dom.cardCreatorInput.value = typeof card.creator === 'string' ? card.creator : '';
+    dom.cardCharacterVersionInput.value = typeof card.character_version === 'string' ? card.character_version : '';
+    writeOptionalTimestamp(dom.cardCreationDateInput, card.creation_date);
+    writeOptionalTimestamp(dom.cardModificationDateInput, card.modification_date);
+
+    alternateGreetings = normalizeGreetingList(card.alternate_greetings);
+    groupOnlyGreetings = normalizeGreetingList(card.group_only_greetings);
+    renderGreetingLists();
+
+    writeCharacterBookSettings(card.character_book);
     
     lorebookEntries = extractLorebookEntriesFromCard(card);
     debugLog('populateFromCard: extracted entries count =', lorebookEntries.length);
@@ -3020,16 +3995,19 @@ export function populateFromCard(parsed) {
     debugLog('populateFromCard: lorebookNextId =', lorebookNextId);
     renderLorebookEntries();
     syncLorebookSchemaState();
+    syncAdvancedSchemaState();
     if (dom.cardVisualDescriptionInput) dom.cardVisualDescriptionInput.value = '';
     isPopulating = false;
     isFormDirty = false;
     resetGenerationHistory();
+    updateCardSummary();
 }
 
 /**
  * Clears all editor fields.
  */
 export function clearFields() {
+    loadedCardPayload = null;
     isPopulating = true;
     if (dom.cardNameInput) dom.cardNameInput.value = '';
     if (dom.cardDescriptionInput) dom.cardDescriptionInput.value = '';
@@ -3038,13 +4016,27 @@ export function clearFields() {
     if (dom.cardScenarioInput) dom.cardScenarioInput.value = '';
     if (dom.cardTagsInput) dom.cardTagsInput.value = '';
     if (dom.cardVisualDescriptionInput) dom.cardVisualDescriptionInput.value = '';
+    if (dom.cardPersonalityInput) dom.cardPersonalityInput.value = '';
+    if (dom.cardMesExampleInput) dom.cardMesExampleInput.value = '';
+    if (dom.cardSystemPromptInput) dom.cardSystemPromptInput.value = '';
+    if (dom.cardPostHistoryInput) dom.cardPostHistoryInput.value = '';
+    if (dom.cardCreatorInput) dom.cardCreatorInput.value = '';
+    if (dom.cardCharacterVersionInput) dom.cardCharacterVersionInput.value = '';
+    writeOptionalTimestamp(dom.cardCreationDateInput, null);
+    writeOptionalTimestamp(dom.cardModificationDateInput, null);
+    alternateGreetings = [];
+    groupOnlyGreetings = [];
+    renderGreetingLists();
+    writeCharacterBookSettings(null);
     lorebookEntries = [];
     lorebookNextId = 1;
     renderLorebookEntries();
     syncLorebookSchemaState();
+    syncAdvancedSchemaState();
     isPopulating = false;
     isFormDirty = false;
     resetGenerationHistory();
+    updateCardSummary();
 }
 
 /**

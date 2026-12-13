@@ -81,6 +81,65 @@ describe('llm-service', () => {
         ).rejects.toThrow('LLM model is required.');
     });
 
+    it('adds scene-first quality rules to the fallback first-message prompt', async () => {
+        invokeMock.mockResolvedValue('The lantern swings.');
+        const svc = await import('../../../src/services/llm-service.js');
+
+        await svc.generateFieldWithOpenAiCompatible({
+            endpoint: 'http://localhost:1234/v1',
+            apiKey: '',
+            model: 'test-model',
+            temperature: 0.7,
+            maxTokens: 256,
+            systemPrompt: 'system',
+            targetField: 'first_mes',
+            formData: {
+                name: 'Mara',
+                description: 'A sailor.',
+                firstMes: '',
+                creatorNotes: '',
+                scenario: 'A stormy dock.',
+                tags: ['fantasy'],
+            },
+        });
+
+        const payload = invokeMock.mock.calls[0][1];
+        expect(payload.messages[1].content).toContain('opening of a scene');
+        expect(payload.messages[1].content).toContain('not a greeting');
+        expect(payload.messages[1].content).toContain('social tension');
+        expect(payload.messages[1].content).toContain('hook');
+        expect(payload.messages[1].content).toContain('Do not explain the backstory');
+        expect(payload.messages[1].content).toContain('thoughts, feelings, or decisions');
+    });
+
+    it('adds inner-state guidance to the fallback description prompt', async () => {
+        invokeMock.mockResolvedValue('A description.');
+        const svc = await import('../../../src/services/llm-service.js');
+
+        await svc.generateFieldWithOpenAiCompatible({
+            endpoint: 'http://localhost:1234/v1',
+            apiKey: '',
+            model: 'test-model',
+            temperature: 0.7,
+            maxTokens: 256,
+            systemPrompt: 'system',
+            targetField: 'description',
+            formData: {
+                name: 'Mara',
+                description: '',
+                firstMes: '',
+                creatorNotes: '',
+                scenario: '',
+                tags: [],
+            },
+        });
+
+        const payload = invokeMock.mock.calls[0][1];
+        expect(payload.messages[1].content).toContain('hint at inner state');
+        expect(payload.messages[1].content).toContain('chronological resume');
+        expect(payload.messages[1].content).toContain('adjective lists');
+    });
+
     it('normalizes outgoing chat messages and injects system prompt', async () => {
         invokeMock.mockResolvedValue(' hello ');
         const svc = await import('../../../src/services/llm-service.js');

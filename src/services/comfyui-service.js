@@ -9,12 +9,50 @@ import {
 } from '../constants.js';
 
 /**
- * Pauses execution for a given number of milliseconds.
+ * Creates a consistent cancellation error for aborted image jobs.
+ * @returns {Error}
+ */
+function createAbortError() {
+    const error = new Error('Image generation cancelled.');
+    error.name = 'AbortError';
+    return error;
+}
+
+/**
+ * Throws when a cancellation signal has already fired.
+ * @param {AbortSignal | undefined} signal
+ */
+function throwIfAborted(signal) {
+    if (signal?.aborted) {
+        throw createAbortError();
+    }
+}
+
+/**
+ * Pauses execution for a given number of milliseconds and rejects on abort.
  * @param {number} ms
+ * @param {AbortSignal} [signal]
  * @returns {Promise<void>}
  */
-function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms, signal) {
+    return new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(createAbortError());
+            return;
+        }
+
+        const timer = setTimeout(() => {
+            signal?.removeEventListener('abort', onAbort);
+            resolve();
+        }, ms);
+
+        const onAbort = () => {
+            clearTimeout(timer);
+            reject(createAbortError());
+        };
+
+        signal?.addEventListener('abort', onAbort, { once: true });
+    });
 }
 
 /**
@@ -248,13 +286,15 @@ async function extractRunpodImageDataUrl(output) {
  * @param {string} promptId
  * @param {string} endpoint - ComfyUI base URL
  * @param {(status: string) => void} onProgress
+ * @param {AbortSignal} [signal]
  * @returns {Promise<string>} data URL of first output image
  */
-async function pollForResult(promptId, endpoint, onProgress) {
+async function pollForResult(promptId, endpoint, onProgress, signal) {
     const maxAttempts = COMFYUI_MAX_POLL_ATTEMPTS;
 
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-        await sleep(COMFYUI_POLL_INTERVAL_MS);
+        await sleep(COMFYUI_POLL_INTERVAL_MS, signal);
+        throwIfAborted(signal);
 
         let history;
         try {
@@ -298,13 +338,15 @@ async function pollForResult(promptId, endpoint, onProgress) {
  * @param {string} jobId
  * @param {{endpoint: string, apiKey: string, endpointId: string}} transport
  * @param {(status: string) => void} onProgress
+ * @param {AbortSignal} [signal]
  * @returns {Promise<string>}
  */
-async function pollRunpodForResult(jobId, transport, onProgress) {
+async function pollRunpodForResult(jobId, transport, onProgress, signal) {
     const maxAttempts = COMFYUI_MAX_POLL_ATTEMPTS;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-        await sleep(COMFYUI_POLL_INTERVAL_MS);
+        await sleep(COMFYUI_POLL_INTERVAL_MS, signal);
+        throwIfAborted(signal);
 
         let statusPayload;
         try {
@@ -346,9 +388,13 @@ async function pollRunpodForResult(jobId, transport, onProgress) {
  *
  * @param {string} description - Character description to use as the visual base
  * @param {(status: string) => void} onProgress - Receives human-readable status updates
+ * @param {{signal?: AbortSignal, onJobStarted?: (job: {promptId: string, transport: {apiType: string, endpoint: string, apiKey: string, endpointId: string}}) => void}} [options]
  * @returns {Promise<string>} Base64 data URL of the generated image
  */
-export async function executeComfyWorkflow(description, onProgress) {
+export async function executeComfyWorkflow(description, onProgress, options = {}) {
+    const { signal, onJobStarted } = options;
+    throwIfAborted(signal);
+
     const settings = loadSettings();
     const transport = resolveComfyTransport(settings);
 
@@ -391,12 +437,47 @@ export async function executeComfyWorkflow(description, onProgress) {
             : 'ComfyUI did not return a prompt_id');
     }
 
+    const job = { promptId, transport };
+    onJobStarted?.(job);
+
+    // A cancel pressed before the submit completed still needs to remove the
+    // queued backend job.
+    if (signal?.aborted) {
+        try {
+            await cancelComfyJob(job);
+        } catch {
+            // The local abort still stops polling; surface the original cancel.
+        }
+        throw createAbortError();
+    }
+
     onProgress('Generating image...');
     const imageDataUrl = transport.apiType === 'runpod'
-        ? await pollRunpodForResult(promptId, transport, onProgress)
-        : await pollForResult(promptId, transport.endpoint, onProgress);
+        ? await pollRunpodForResult(promptId, transport, onProgress, signal)
+        : await pollForResult(promptId, transport.endpoint, onProgress, signal);
     onProgress('Done');
     return imageDataUrl;
+}
+
+/**
+ * Asks the backend to cancel an in-flight ComfyUI or RunPod job.
+ * @param {{promptId: string, transport: {apiType: string, endpoint: string, apiKey: string, endpointId: string}}} job
+ * @returns {Promise<string>}
+ */
+export async function cancelComfyJob(job) {
+    const promptId = String(job?.promptId || '').trim();
+    if (!promptId) {
+        return '';
+    }
+
+    const transport = job.transport || {};
+    return invoke('comfyui_cancel_prompt', {
+        endpoint: transport.endpoint || '',
+        promptId,
+        apiType: transport.apiType || 'local',
+        apiKey: transport.apiKey || '',
+        endpointId: transport.endpointId || '',
+    });
 }
 
 /**

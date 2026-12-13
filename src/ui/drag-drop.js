@@ -44,6 +44,24 @@ function isLikelyImageFile(file) {
 }
 
 /**
+ * Returns true when browser file metadata likely represents a pasted-draft text file.
+ * @param {File|null|undefined} file
+ * @returns {boolean}
+ */
+function isLikelyTextFile(file) {
+    if (!file) {
+        return false;
+    }
+
+    if (typeof file.type === 'string' && file.type.startsWith('text/')) {
+        return true;
+    }
+
+    const name = typeof file.name === 'string' ? file.name.toLowerCase() : '';
+    return /\.(md|markdown|txt)$/i.test(name);
+}
+
+/**
  * Returns true when browser file metadata likely represents a JSON file.
  * @param {File|null|undefined} file
  * @returns {boolean}
@@ -75,6 +93,19 @@ function isLikelyImagePath(filePath) {
 }
 
 /**
+ * Returns true when one native path likely points to a pasted-draft text file.
+ * @param {string|null|undefined} filePath
+ * @returns {boolean}
+ */
+function isLikelyTextPath(filePath) {
+    if (!filePath || typeof filePath !== 'string') {
+        return false;
+    }
+
+    return /\.(md|markdown|txt)$/i.test(filePath.toLowerCase());
+}
+
+/**
  * Returns true when one native path likely points to a JSON file.
  * @param {string|null|undefined} filePath
  * @returns {boolean}
@@ -93,9 +124,10 @@ function isLikelyJsonPath(filePath) {
  * @param {(filePath: string) => Promise<void>} onFileDropped
  * @param {(dirPath: string) => Promise<void>|undefined} onDirectoryDropped
  * @param {(file: File|null, sourcePath?: string) => Promise<void>|undefined} onCardEditorDrop
+ * @param {(file: File|null, sourcePath?: string) => Promise<boolean>|boolean|undefined} [onCardEditorTextDrop]
  * @returns {Promise<void>}
  */
-export async function routeDroppedPath(filePath, onFileDropped, onDirectoryDropped, onCardEditorDrop) {
+export async function routeDroppedPath(filePath, onFileDropped, onDirectoryDropped, onCardEditorDrop, onCardEditorTextDrop) {
     if (!filePath || typeof filePath !== 'string') {
         return;
     }
@@ -110,6 +142,13 @@ export async function routeDroppedPath(filePath, onFileDropped, onDirectoryDropp
         }
     } catch {
         // Fall back to previous file-based routing if path inspection fails.
+    }
+
+    if (onCardEditorTextDrop && isLikelyTextPath(filePath)) {
+        const handled = await onCardEditorTextDrop(null, filePath);
+        if (handled !== false) {
+            return;
+        }
     }
 
     if (
@@ -130,9 +169,10 @@ export async function routeDroppedPath(filePath, onFileDropped, onDirectoryDropp
  * @param {(filePath: string) => Promise<void>} onFileDropped
  * @param {(dirPath: string) => Promise<void>|undefined} onDirectoryDropped
  * @param {(file: File|null, sourcePath?: string) => Promise<void>|undefined} onCardEditorDrop
+ * @param {(file: File|null, sourcePath?: string) => Promise<boolean>|boolean|undefined} [onCardEditorTextDrop]
  * @returns {Promise<void>}
  */
-async function handleNativeDropPaths(paths, onFileDropped, onDirectoryDropped, onCardEditorDrop) {
+async function handleNativeDropPaths(paths, onFileDropped, onDirectoryDropped, onCardEditorDrop, onCardEditorTextDrop) {
     if (!paths || paths.length === 0) {
         return;
     }
@@ -141,7 +181,7 @@ async function handleNativeDropPaths(paths, onFileDropped, onDirectoryDropped, o
         return;
     }
 
-    await routeDroppedPath(paths[0], onFileDropped, onDirectoryDropped, onCardEditorDrop);
+    await routeDroppedPath(paths[0], onFileDropped, onDirectoryDropped, onCardEditorDrop, onCardEditorTextDrop);
 }
 
 /**
@@ -150,9 +190,10 @@ async function handleNativeDropPaths(paths, onFileDropped, onDirectoryDropped, o
  * @param {(filePath: string) => Promise<void>} onFileDropped
  * @param {(dirPath: string) => Promise<void>|undefined} onDirectoryDropped
  * @param {(file: File|null, sourcePath?: string) => Promise<void>|undefined} onCardEditorDrop
+ * @param {(file: File|null, sourcePath?: string) => Promise<boolean>|boolean|undefined} [onCardEditorTextDrop]
  * @returns {void}
  */
-function registerNativeDropHandlers(onFileDropped, onDirectoryDropped, onCardEditorDrop) {
+function registerNativeDropHandlers(onFileDropped, onDirectoryDropped, onCardEditorDrop, onCardEditorTextDrop) {
     const onNativeEvent = async (payload) => {
         if (!payload || !payload.type) {
             return;
@@ -170,7 +211,7 @@ function registerNativeDropHandlers(onFileDropped, onDirectoryDropped, onCardEdi
 
         if (payload.type === 'drop') {
             dom.dropZone.classList.remove('drag-over');
-            await handleNativeDropPaths(payload.paths || [], onFileDropped, onDirectoryDropped, onCardEditorDrop);
+            await handleNativeDropPaths(payload.paths || [], onFileDropped, onDirectoryDropped, onCardEditorDrop, onCardEditorTextDrop);
         }
     };
 
@@ -197,12 +238,14 @@ function registerNativeDropHandlers(onFileDropped, onDirectoryDropped, onCardEdi
  * @param {Object} [options] - Configuration options
  * @param {(dirPath: string) => Promise<void>} [options.onDirectoryDropped]
  * @param {(file: File|null, sourcePath?: string) => Promise<void>} [options.onCardEditorImageDrop]
- * Callback for image or JSON drops while create mode is active.
+ * @param {(file: File|null, sourcePath?: string) => Promise<boolean>|boolean|undefined} [options.onCardEditorTextDrop]
+ * Callback for image or JSON drops while create mode is active, and text drafts for Draft Intake.
  */
 export function initDragDrop(onFileDropped, options = {}) {
     let dragCounter = 0;
     const onCardEditorDrop = options?.onCardEditorImageDrop;
-     const onDirectoryDropped = options?.onDirectoryDropped;
+    const onCardEditorTextDrop = options?.onCardEditorTextDrop;
+    const onDirectoryDropped = options?.onDirectoryDropped;
 
     document.addEventListener('dragenter', (e) => {
         e.preventDefault();
@@ -236,6 +279,14 @@ export function initDragDrop(onFileDropped, options = {}) {
             ? file.path
             : null;
 
+        if (onCardEditorTextDrop && isLikelyTextFile(file)) {
+            const handled = await onCardEditorTextDrop(file, sourcePath || undefined);
+            if (handled !== false) {
+                e.stopPropagation();
+                return;
+            }
+        }
+
         if (
             state.cardEditorMode === 'create'
             && onCardEditorDrop
@@ -247,9 +298,9 @@ export function initDragDrop(onFileDropped, options = {}) {
         }
 
         if (sourcePath) {
-            await routeDroppedPath(sourcePath, onFileDropped, onDirectoryDropped, onCardEditorDrop);
+            await routeDroppedPath(sourcePath, onFileDropped, onDirectoryDropped, onCardEditorDrop, onCardEditorTextDrop);
         }
     });
 
-    registerNativeDropHandlers(onFileDropped, onDirectoryDropped, onCardEditorDrop);
+    registerNativeDropHandlers(onFileDropped, onDirectoryDropped, onCardEditorDrop, onCardEditorTextDrop);
 }

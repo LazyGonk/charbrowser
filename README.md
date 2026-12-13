@@ -15,8 +15,12 @@ Screenshot image is licensed under Apache-2.0 by Sicarius. Source: [Roleplay Car
 
 ### Character Card Editor
 - **Create cards** - Embed JSON metadata in PNG character cards
-- **LLM generation** - Generate card fields via AI
-- **ComfyUI image generation** - Generate character images via ComfyUI
+- **V2/V3 advanced fields** - Edit personality, example messages, system prompt, post-history instructions, alternate/group greetings, creator, version, and timestamps
+- **Character book editor** - Edit book settings and first-class entry fields for activation, insertion, matching, grouping, recursion, timing, and automation
+- **Draft intake** - Paste Markdown, labelled text, or XML-like sections, review detected fields, and keep unmatched text as notes or a lorebook entry
+- **Model view** - Estimated card/context token counts, tags, lorebook presence, and a read-only preview of the context assembled from the card
+- **LLM generation** - Generate card fields via AI with scene-first first-message and field-quality guidance
+- **ComfyUI image generation** - Generate character images via ComfyUI, with cancellable local and RunPod jobs
 
 ### Metadata Editing
 - **Edit directly** - FITS, MP3, FLAC metadata

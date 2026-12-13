@@ -52,6 +52,7 @@ fn main() {
             commands::comfyui::comfyui_test_connection,
             commands::comfyui::comfyui_submit_prompt,
             commands::comfyui::comfyui_get_history,
+            commands::comfyui::comfyui_cancel_prompt,
             commands::comfyui::comfyui_download_image
         ])
         .build(tauri::generate_context!())

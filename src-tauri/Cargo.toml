@@ -1,6 +1,6 @@
 [package]
 name = "charbrowser"
-version = "0.2.3"
+version = "0.2.4"
 description = "A desktop application to display metadata from images, videos, and audio files"
 license = "MIT"
 authors = ["LazyGonk"]

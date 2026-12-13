@@ -81,6 +81,45 @@ describe('drag-drop dropped-path routing', () => {
         expect(onFileDropped).not.toHaveBeenCalled();
     });
 
+    it('routes Markdown drafts to Draft Intake when the card editor handles them', async () => {
+        getPathInfo.mockResolvedValueOnce({ isDirectory: false, isFile: true });
+        const onFileDropped = vi.fn();
+        const onDirectoryDropped = vi.fn();
+        const onCardEditorDrop = vi.fn();
+        const onCardEditorTextDrop = vi.fn().mockResolvedValue(true);
+
+        await routeDroppedPath(
+            'D:/drafts/character.md',
+            onFileDropped,
+            onDirectoryDropped,
+            onCardEditorDrop,
+            onCardEditorTextDrop
+        );
+
+        expect(onCardEditorTextDrop).toHaveBeenCalledWith(null, 'D:/drafts/character.md');
+        expect(onCardEditorDrop).not.toHaveBeenCalled();
+        expect(onFileDropped).not.toHaveBeenCalled();
+    });
+
+    it('falls back to regular file open when Draft Intake declines the text file', async () => {
+        getPathInfo.mockResolvedValueOnce({ isDirectory: false, isFile: true });
+        const onFileDropped = vi.fn();
+        const onDirectoryDropped = vi.fn();
+        const onCardEditorDrop = vi.fn();
+        const onCardEditorTextDrop = vi.fn().mockResolvedValue(false);
+
+        await routeDroppedPath(
+            'D:/drafts/character.txt',
+            onFileDropped,
+            onDirectoryDropped,
+            onCardEditorDrop,
+            onCardEditorTextDrop
+        );
+
+        expect(onCardEditorTextDrop).toHaveBeenCalled();
+        expect(onFileDropped).toHaveBeenCalledWith('D:/drafts/character.txt');
+    });
+
     it('falls back to regular file open for non-directory drops', async () => {
         getPathInfo.mockResolvedValueOnce({ isDirectory: false, isFile: true });
         const onFileDropped = vi.fn();

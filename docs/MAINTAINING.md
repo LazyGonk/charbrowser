@@ -8,10 +8,11 @@ This document covers release workflow, public-repo checks, and license notice ge
 
 Before pushing changes intended for public release:
 
-1. Install dependencies and verify frontend build:
+1. Install dependencies and verify frontend build and tests:
 
 ```bash
 npm ci
+npm run test:run
 npm run build
 ```
 
@@ -53,7 +54,7 @@ node scripts/generate-licenses.mjs
 - GitHub Actions builds release artifacts for **Windows**, **macOS**, and **Linux**.
 - Windows release publishes a **portable `charbrowser.exe` only** (no installer bundle).
 - Trigger options:
-  - Push a version tag such as `v0.2.3`
+  - Push a version tag such as `v0.2.4`
   - Run the `Release` workflow manually from GitHub Actions
 - Workflow file: `.github/workflows/release.yml`
 - Releases are created as **drafts** for review before publishing.
@@ -82,4 +83,5 @@ git push origin --tags
 
 ## Open Issues
 
-No release-blocking maintenance issues are currently tracked in this document.
+No release-blocking maintenance issues are currently tracked in this document. The roadmap's
+corrupted-OGG cover-art edge case remains explicitly won't-fix; well-formed OGG files are supported.

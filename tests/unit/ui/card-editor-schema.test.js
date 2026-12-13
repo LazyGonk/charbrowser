@@ -108,3 +108,58 @@ describe('card-editor detectSchemaVersion', () => {
         expect(isCardLike({ foo: 'bar' })).toBe(false);
     });
 });
+
+describe('card-editor buildCardPayload merge', () => {
+    it('uses the supplied base payload and preserves advanced fields', async () => {
+        const { buildCardPayload } = await import('../../../src/ui/card-editor.js');
+        const form = {
+            schemaVersion: '3.0',
+            name: 'Edited',
+            description: 'Edited description',
+            firstMes: 'Hello',
+            creatorNotes: '',
+            scenario: '',
+            tags: [],
+            characterBook: [],
+        };
+        const base = {
+            spec: 'chara_card_v3',
+            spec_version: '3.0',
+            data: {
+                name: 'Original',
+                description: 'Original description',
+                personality: 'Keep me',
+                mes_example: 'Keep example',
+                alternate_greetings: ['Keep greeting'],
+                extensions: { keep: true },
+            },
+        };
+
+        const result = buildCardPayload(form, base);
+
+        expect(result.data.name).toBe('Edited');
+        expect(result.data.personality).toBe('Keep me');
+        expect(result.data.mes_example).toBe('Keep example');
+        expect(result.data.alternate_greetings).toEqual(['Keep greeting']);
+        expect(result.data.extensions).toEqual({ keep: true });
+    });
+
+    it('still builds a complete new card without a base payload', async () => {
+        const { buildCardPayload } = await import('../../../src/ui/card-editor.js');
+        const result = buildCardPayload({
+            schemaVersion: '2.0',
+            name: 'New',
+            description: 'New description',
+            firstMes: 'Hello',
+            creatorNotes: '',
+            scenario: '',
+            tags: [],
+            characterBook: [],
+        }, null);
+
+        expect(result.spec).toBe('chara_card_v2');
+        expect(result.data.name).toBe('New');
+        expect(result.data.personality).toBe('');
+        expect(result.data.extensions).toEqual({});
+    });
+});

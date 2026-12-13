@@ -112,4 +112,39 @@ describe('comfyui-service', () => {
             'Invalid workflow JSON. Check format in Settings > ComfyUI.'
         );
     });
+
+    it('stops before submitting when the job is already cancelled', async () => {
+        const svc = await import('../../../src/services/comfyui-service.js');
+        const controller = new AbortController();
+        controller.abort();
+
+        await expect(svc.executeComfyWorkflow('desc', () => {}, {
+            signal: controller.signal,
+        })).rejects.toMatchObject({ name: 'AbortError' });
+        expect(invokeMock).not.toHaveBeenCalled();
+    });
+
+    it('forwards cancellation to the backend', async () => {
+        invokeMock.mockResolvedValue('cancelled');
+        const svc = await import('../../../src/services/comfyui-service.js');
+
+        const result = await svc.cancelComfyJob({
+            promptId: 'prompt-1',
+            transport: {
+                apiType: 'runpod',
+                endpoint: 'https://api.runpod.ai/v2/endpoint',
+                apiKey: 'key',
+                endpointId: 'endpoint',
+            },
+        });
+
+        expect(result).toBe('cancelled');
+        expect(invokeMock).toHaveBeenCalledWith('comfyui_cancel_prompt', {
+            endpoint: 'https://api.runpod.ai/v2/endpoint',
+            promptId: 'prompt-1',
+            apiType: 'runpod',
+            apiKey: 'key',
+            endpointId: 'endpoint',
+        });
+    });
 });
